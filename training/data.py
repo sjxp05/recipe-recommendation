@@ -48,17 +48,20 @@ def read_ingredients(
     category_path: str | Path = CATEGORY_CSV,
     contribution_path: str | Path = CONTRIBUTION_CSV,
 ) -> tuple[list[str], list[str]]:
-    """재료 노드 목록(이름, 카테고리)을 반환. 카테고리 CSV에 없는 재료의 카테고리는 빈 문자열"""
+    """재료 노드 목록(이름, 카테고리)을 반환. 카테고리 CSV에 없는 재료의 카테고리는 빈 문자열
+
+    카테고리는 카테고리 CSV의 new_category_text 컬럼 (예: "Dairy butter")
+    """
     categories: dict[str, str] = {}
     for row in _read_csv(category_path):
         name, category = (
             _normalize_name(row["ingredient"]),
-            row["original_category"].strip(),
+            row["new_category_text"].strip(),
         )
         if not name:
             raise ValueError(f"empty ingredient in {category_path}")
         if not category:
-            continue  # original_category가 빈 재료는 카테고리 없음으로 처리
+            continue  # new_category_text가 빈 재료는 카테고리 없음으로 처리
         if categories.setdefault(name, category) != category:
             raise ValueError(f"ingredient has two categories: {name}")
     names = set(categories)
