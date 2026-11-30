@@ -36,10 +36,10 @@ def notebook_functions():
     return vars(module)
 
 
-def edge_features(encoder, groups, variant, catalog):
+def edge_features(encoder, groups, variant):
     vocab = {}
     positions = [
-        [vocab.setdefault(slot.text(variant, catalog), len(vocab)) for slot in group]
+        [vocab.setdefault(slot.text(variant), len(vocab)) for slot in group]
         for group in groups
     ]
     vectors = encoder.encode_texts(list(vocab), batch_size=32).detach().cpu()
@@ -76,7 +76,17 @@ def run(args):
     torch.set_num_threads(1)
     template = torch.load(REFERENCE, weights_only=True, map_location="cpu")
     ids = list(map(str, template["recipe_ids"]))
-    graph, keys, groups, slots, suffixes = build_inputs(ids, args.v5)
+    args.out.mkdir(parents=True, exist_ok=True)
+    out = Path(tempfile.mkdtemp(prefix="run-", dir=args.out)).resolve()
+    print(f"Results: {out}", flush=True)
+    encoder = GTETextEncoder()
+    summary = {}
+    for catalog in args.catalog:
+        run_catalog(args, catalog, ids, template, out, encoder, summary)
+
+
+def run_catalog(args, catalog, ids, template, out, encoder, summary):
+    graph, keys, groups, slots, suffixes = build_inputs(ids, args.v5, catalog)
     split_digest = hashlib.sha256(json.dumps(graph["splits"]).encode()).hexdigest()
     if (
         split_digest
@@ -85,10 +95,9 @@ def run(args):
         raise ValueError(
             "Graph splits or V5 targets differ from the reported experiment"
         )
-    args.out.mkdir(parents=True, exist_ok=True)
-    out = Path(tempfile.mkdtemp(prefix="run-", dir=args.out)).resolve()
     graph_path = out / "graph.pt"
-    torch.save(graph, graph_path)
+    if not graph_path.exists():
+        torch.save(graph, graph_path)
     nb = notebook_functions()
     base = nb["ExperimentIngredientLinkEncoder"]
     verify(base)
@@ -101,18 +110,13 @@ def run(args):
         3449,
         4058,
     ]
-    print(f"Results: {out}", flush=True)
     cases = defaultdict(list)
-    for catalog in args.catalog:
-        for experiment in args.experiment:
-            variant = "raw" if experiment == "1" else experiment[-1]
-            cases[variant, catalog].append(experiment)
-
+    for experiment in args.experiment:
+        variant = "raw" if experiment == "1" else experiment[-1]
+        cases[variant].append(experiment)
     device = nb["DEVICE"]
-    encoder = GTETextEncoder()
-    summary = {}
-    for (variant, catalog), experiments in cases.items():
-        features = edge_features(encoder, groups, variant, catalog)
+    for variant, experiments in cases.items():
+        features = edge_features(encoder, groups, variant)
         assert features.shape == (len(keys), 768) and torch.isfinite(features).all()
         nb["ExperimentIngredientLinkEncoder"] = model_for(
             base, keys.to(device), features.to(device), width
@@ -122,7 +126,7 @@ def run(args):
             folder.mkdir(parents=True)
             recipe_file = folder / "recipes.pt"
             if experiment.startswith("3"):
-                texts = recipe_texts(slots, suffixes, variant, catalog)
+                texts = recipe_texts(slots, suffixes, variant)
                 embedded = encoder.encode_texts(texts, batch_size=12).detach().cpu()
                 assert (
                     embedded.shape == template["recipe_features"].shape

@@ -31,24 +31,22 @@ class Slot:
     name: str
     ingredient_id: int
     slot: str
-    fine: str
-    coarse: str
+    category: str
     role: str
     contribution: float
 
-    def text(self, variant, catalog):
-        category = self.fine if catalog == "3244" else self.coarse
+    def text(self, variant):
         if variant == "raw":
-            return ingredient_text(self.name, category)
+            return ingredient_text(self.name, self.category)
         if variant == "A":
-            return f"[MASK:{self.slot}|{category}|{self.role}]"
-        return f"[MASK:{self.slot}|{category}]"
+            return f"[MASK:{self.slot}|{self.category}|{self.role}]"
+        return f"[MASK:{self.slot}|{self.category}]"
 
 
-def build_inputs(recipe_ids, v5):
+def build_inputs(recipe_ids, v5, catalog):
     csv.field_size_limit(100_000_000)
     recipes = {r["id"]: r for r in rows(DATA / "recipes_raw_v3.csv")}
-    norm = {
+    normalized = {
         r["original_ingredient"].strip().lower(): r["normalized_ingredient"]
         .strip()
         .lower()
@@ -60,23 +58,12 @@ def build_inputs(recipe_ids, v5):
         )
         for r in rows(TABLE / "ingredients.csv")
     }
-    bits = {
-        int(r["ingredient_id"]): "".join(list(r.values())[2:])
-        for r in rows(TABLE / "ingredient_features.csv")
+    categories = {
+        (r["ingredient_name"].strip().casefold(), r["recipe_id"].strip()): r[
+            "category_name"
+        ]
+        for r in rows(TABLE / f"category_{catalog}.csv")
     }
-    fine = {
-        r["feature_bits"]: r["category_name"]
-        for r in rows(TABLE / "ingredient_categories.csv")
-    }
-    coarse = {
-        r["feature_bits"]: r["representative_category"]
-        for r in rows(TABLE / "category_clusters.csv")
-    }
-    assert (
-        len(fine) == 3244
-        and len(set(coarse.values())) == 298
-        and fine.keys() == coarse.keys()
-    )
     tags = {}
     for row in rows(v5):
         for side in ("a_", "b_"):
@@ -96,23 +83,23 @@ def build_inputs(recipe_ids, v5):
         recipe_slots = []
         for i, (name, tag) in enumerate(zip(names, json.loads(slot_tags), strict=True)):
             key = name.strip().casefold()
+            lookup_key = (key, rid) if (key, rid) in categories else (key, "")
+            category = categories[lookup_key]
             iid = ids[key, rid] if (key, rid) in ids else ids[key, ""]
-            code = bits[iid]
             value = float(tag["contribution"])
             assert tag["slot"] == f"I{i}" and 0 <= value <= 1
             slot = Slot(
                 name,
                 iid,
                 tag["slot"],
-                fine[code],
-                coarse[code],
+                category,
                 ROLES[tag["role"]],
                 value,
             )
             recipe_slots.append(slot)
             groups[rid, iid].append(slot)
         slots[rid] = recipe_slots
-        phrases = aliases(names, norm)
+        phrases = aliases(names, normalized)
         title = replace_mentions(
             row["name"],
             phrases,
@@ -153,10 +140,8 @@ def build_inputs(recipe_ids, v5):
     return graph, keys, [groups[p] for p in ordered], slots, suffixes
 
 
-def recipe_texts(slots, suffixes, variant, catalog):
+def recipe_texts(slots, suffixes, variant):
     return [
-        "Ingredients: "
-        + ", ".join(s.text(variant, catalog) for s in recipe)
-        + suffixes[rid]
+        "Ingredients: " + ", ".join(s.text(variant) for s in recipe) + suffixes[rid]
         for rid, recipe in slots.items()
     ]
