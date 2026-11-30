@@ -2,6 +2,19 @@
 
 레시피의 재료명으로 재료 ID를 찾고, 그 ID에 부여된 특징으로 영어 카테고리와 군집을 조회할 수 있다. 재료 ID는 11,642개, 서로 다른 특징 비트열은 3,244개, 영어 카테고리 이름을 묶은 군집은 298개다.
 
+## 카테고리 바로 조회하기
+
+원하는 체계에 해당하는 CSV 하나를 연다. 재료명과 `recipe_id`가 모두 일치하는 행의 `category_name`을 사용한다. 일치하는 행이 없으면 같은 재료명에서 `recipe_id`가 빈 행을 사용한다. 두 행 모두 없으면 미매핑이다.
+
+| 파일 | 조회 결과 |
+|---|---|
+| [category_3244.csv](category_3244.csv) | 3,244개 체계의 영어 카테고리 이름 `category_name` |
+| [category_298.csv](category_298.csv) | 298개 체계의 영어 군집 대표 이름 `category_name`과 군집 번호 `cluster_id` |
+
+두 파일은 같은 15,321개 조회 키를 담고 있다. 예를 들어 `soy cheese`와 레시피 `101011`을 조회하면 각각 `Vegan soy cheese`와 `Soy milk`(군집 24)가 나온다.
+
+## 원본 매핑 파일
+
 | 파일 | 한 행의 의미 | 조회 키 |
 |---|---|---|
 | [ingredients.csv](ingredients.csv) | 레시피에 쓰인 재료명을 재료 ID로 연결한다. `recipe_id`가 비어 있으면 해당 재료명의 기본 매핑이다. | `ingredient_name`, `recipe_id` |
