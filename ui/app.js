@@ -2,8 +2,8 @@
   'use strict';
 
   /* =========================================================
-   * 1. API 계층: server.py의 /api/... 를 부른다.
-   *    상대 경로라서 Colab 프록시 같은 하위 경로에서도 동작한다.
+   * 1. API 계층: server.py의 /api/... 호출
+   *    - 상대 경로라서 Colab 프록시 같은 하위 경로에서도 동작
    * ========================================================= */
   const API_BASE = 'api';
 
@@ -55,7 +55,7 @@
     results: [],       // 슬롯 3 목록 [{id, name, similarity}]
     detail: null       // 슬롯 3 상세
   };
-  let reqSeq = 0; // 늦게 도착한 응답 무시용
+  let reqSeq = 0; // 요청 번호 (늦게 도착한 이전 요청의 응답 무시용)
 
   /* =========================================================
    * 3. 표시용 도우미
@@ -77,7 +77,8 @@
   function simText(v) {
     return typeof v === 'number' && isFinite(v) ? v.toFixed(2) : '-';
   }
-  // 상세 재료 중 대체 재료에 해당하는 것: 짧은 쪽의 단어가 모두 긴 쪽에 있으면 같은 재료로 본다.
+  // 상세 재료 중 대체 재료에 해당하는지 판단
+  //   - 소문자 단어로 나누고 끝의 s/es를 뗀 뒤, 짧은 쪽의 단어가 모두 긴 쪽에 있으면 같은 재료
   function words(s) {
     return String(s || '').toLowerCase().split(/[^a-z0-9-]+/).filter(Boolean)
       .map(function (w) { return w.replace(/(es|s)$/, ''); });
@@ -147,7 +148,7 @@
   }
 
   function renderSlot3() {
-    if (!state.sub) return ''; // 대체 재료 선택 전에는 비워둠
+    if (!state.sub) return ''; // 대체 재료 선택 전에는 비워 둠
     if (state.pending === 3) return LOADING;
 
     if (!state.detail) {
@@ -197,13 +198,19 @@
    * 5. 동작
    * ========================================================= */
   function resetFrom(level) {
-    // 'orig' → 슬롯 1 상세부터 전부, 'target' → 슬롯 2부터, 'sub' → 슬롯 3만
+    // level부터 뒤쪽 상태 초기화
+    //   - 'orig' → 슬롯 1 상세부터 전부
+    //   - 'target' → 슬롯 2부터
+    //   - 'sub' → 슬롯 3만
     if (level === 'orig') state.orig = null;
     if (level === 'orig' || level === 'target') { state.target = null; state.subs = []; }
     state.sub = null; state.results = []; state.detail = null;
   }
 
-  // slot: 불러오는 동안 "불러오는 중…"을 띄울 슬롯, before: 요청 전에 바꿀 상태, load: 요청, apply: 응답 반영
+  // 요청 하나를 보내고 결과를 화면에 반영
+  //   - slot: 불러오는 동안 "불러오는 중…"을 띄울 슬롯
+  //   - before: 요청 전에 바꿀 상태, load: 요청, apply: 응답 반영
+  //   - 그 사이 새 요청이 시작됐으면 응답을 버림
   async function run(slot, before, load, apply) {
     const my = ++reqSeq;
     state.error = '';

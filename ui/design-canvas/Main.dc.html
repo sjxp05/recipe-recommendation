@@ -163,10 +163,10 @@ a{color:#8A4B12}a:hover{color:#5E3209}
 </div>
 </x-dc>
 <script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
-// 데모 데이터: recipes_raw_v3.csv에서 뽑은 원본 7개 + 결과 레시피.
-// 실제 연결 시 loadData / 대체 후보 / 결과 목록 부분을 모델 API 응답으로 바꾸면 된다.
-//   { recipes: { [id]: { name, ingredients[], steps[] } },
-//     demos:   [ { id, substitutes: { [원래 재료]: [ { name, results: [ { id, score, match } ] } ] } } ] }
+// 데모 데이터: recipes_raw_v3.csv에서 뽑은 원본 7개 + 결과 레시피
+//   - 실제 연결 시 loadData / 대체 후보 / 결과 목록 부분을 모델 API 응답으로 교체
+//   - 형태: { recipes: { [id]: { name, ingredients[], steps[] } },
+//             demos:   [ { id, substitutes: { [원래 재료]: [ { name, results: [ { id, score, match } ] } ] } } ] }
 var DATA_URL = '/_blob/ac32556a68ac0d23c519c047ab20dee4';
 
 function titleCase(s) {

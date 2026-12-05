@@ -1,15 +1,15 @@
-"""
-데모 데이터 생성 스크립트
-  사용법: python build_demo_data.py recipes_raw_v3.csv  →  recipes_demo.json
+"""데모 데이터(recipes_demo.json) 생성 스크립트
 
-- CUR: 원본 레시피 id별로 '뺄 재료 → (제외 조건, [(대체 재료, 매칭 단어)])'를 직접 지정한 임시 대체 후보.
-       실제 서비스에서는 2단계 모델(재료 기여도/대체) 결과로 바꾼다.
-- 결과 레시피: 대체 재료는 포함하고 뺄 재료는 없는 레시피를
-       재료 이름·재료 핵심어 Jaccard + 레시피명 단어 겹침 점수로 정렬해 상위 5개.
-       실제 서비스에서는 1단계 레시피 유사도 결과로 바꾼다.
-- 출력 형태:
-  { recipes: { [id]: { name, ingredients[], steps[] } },
-    demos:   [ { id, substitutes: { [뺄 재료]: [ { name, results: [ { id, score, match } ] } ] } } ] }
+실행: `python build_demo_data.py recipes_raw_v3.csv` → recipes_demo.json
+
+  - CUR: 원본 레시피 ID별 '뺄 재료 → (제외 조건, [(대체 재료, 매칭 단어)])'를 직접 지정한 임시 대체 후보
+      (실제 서비스에서는 2단계 모델(재료 기여도/대체) 결과로 교체)
+  - 결과 레시피: 대체 재료는 포함하고 뺄 재료는 없는 레시피 중 상위 5개
+      - 점수: 재료 이름·재료 핵심어 Jaccard + 레시피명 단어 겹침
+      - 실제 서비스에서는 1단계 레시피 유사도 결과로 교체
+  - 출력 형태:
+      { recipes: { [id]: { name, ingredients[], steps[] } },
+        demos:   [ { id, substitutes: { [뺄 재료]: [ { name, results: [ { id, score, match } ] } ] } } ] }
 """
 import pandas as pd, ast, re, json, sys, collections
 df=pd.read_csv(sys.argv[1])
@@ -28,7 +28,8 @@ def sim(a,b):
     return 0.5*ja+0.5*jh
 STOP={'easy','best','perfect','quick','with','style','simple','favorite','family','yummy','homemade','classic','great','kitchen','grandmas'}
 def nt(n): return {w for w in n.split() if len(w)>3 and w not in STOP}
-# original: {target ingredient: (exclude terms (word match unless prefixed '='), [(sub label, match terms)])}
+# 원본 레시피 ID → {뺄 재료: (제외 단어, [(대체 재료, 매칭 단어)])}
+#   - 단어는 단어 경계 기준 부분 일치, '='로 시작하면 재료 이름 전체 일치
 CUR={
 499931:{  # perfect buttermilk pancakes
  'buttermilk':(['buttermilk'],[('milk',['milk']),('plain yogurt',['yogurt']),('sour cream',['sour cream'])]),
@@ -82,7 +83,7 @@ CUR={
  'ground cinnamon':(['cinnamon'],[('nutmeg',['nutmeg']),('ginger',['ginger'])]),
 },
 }
-# fix 'blueberr' etc: partial stems -> use prefix regex
+# 'blueberr' 같은 어간은 접두어로 매칭 (뒤에 s/es만 붙는 일반 단어와 구분)
 def mk(term):
     if term.endswith(('err','ber','pick')) or term in ('blueberr','raspberr','cranberr','caper','pickle','mushroom','shallot','leek','noodle','chickpea','tofu'):
         return re.compile(r'\b'+re.escape(term))

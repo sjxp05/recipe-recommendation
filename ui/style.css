@@ -44,7 +44,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .status { margin: 0; padding: 12px 24px; font-size: 13px; color: var(--muted); }
 .status--error { color: var(--error); }
 
-/* 3슬롯: 2번 슬롯이 약간 좁음 */
+/* 3슬롯 (2번 슬롯이 약간 좁음) */
 .slots {
   flex: 1; min-height: 0;
   display: grid;

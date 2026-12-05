@@ -1,18 +1,17 @@
-"""
-화면(index.html)과 API를 함께 띄우는 로컬 서버. 표준 라이브러리만 사용한다.
+"""화면(index.html)과 API를 함께 띄우는 로컬 서버 (표준 라이브러리만 사용)
 
-    python server.py            # http://localhost:8000
-    python server.py --port 9000
+실행: `python server.py` (http://localhost:8000), 포트 변경: `python server.py --port 9000`
 
 API (모두 GET, JSON 응답)
-    /api/recipes                                                 -> 원본 레시피 목록
-    /api/recipes/<id>                                            -> 원본 레시피 상세
-    /api/substitutes?recipe_id=<id>&ingredient_name=<뺄 재료>      -> 대체 재료 후보
-    /api/substitute-recipes?recipe_id=<id>&ingredient_name=<대체 재료>
-                                                                 -> 대체 레시피 목록
-    /api/substitute-recipes/<id>                                 -> 대체 레시피 상세
+  - /api/recipes                                         → 원본 레시피 목록
+  - /api/recipes/<id>                                    → 원본 레시피 상세
+  - /api/substitutes?recipe_id=<id>&ingredient_name=<뺄 재료>
+                                                         → 대체 재료 후보
+  - /api/substitute-recipes?recipe_id=<id>&ingredient_name=<대체 재료>
+                                                         → 대체 레시피 목록
+  - /api/substitute-recipes/<id>                         → 대체 레시피 상세
 
-각 경로는 recommender.py의 함수를 그대로 부른다. 모델 연결은 recommender.py에서 한다.
+각 경로는 recommender.py의 같은 이름 함수를 그대로 호출 (모델 연결은 recommender.py에서 함)
 """
 from __future__ import annotations
 
@@ -30,12 +29,15 @@ ROOT = Path(__file__).parent
 
 
 class ApiError(Exception):
+    """HTTP 상태 코드와 함께 돌려줄 API 오류"""
+
     def __init__(self, status: int, message: str):
         super().__init__(message)
         self.status = status
 
 
 def _require(params: dict, *names: str) -> list[str]:
+    """쿼리 파라미터를 names 순서대로 꺼냄. 없거나 비어 있으면 400"""
     values = []
     for n in names:
         v = params.get(n, [""])[0]
@@ -46,6 +48,7 @@ def _require(params: dict, *names: str) -> list[str]:
 
 
 def route(path: str, params: dict):
+    """/api/... 경로에 맞는 recommender 함수를 불러 결과를 반환. 없는 경로면 404"""
     parts = [unquote(p) for p in path.strip("/").split("/")]  # ['api', ...]
     if parts == ["api", "recipes"]:
         return recommender.list_recipes()
@@ -61,6 +64,10 @@ def route(path: str, params: dict):
 
 
 class Handler(SimpleHTTPRequestHandler):
+    # /api/... 는 JSON으로 응답하고, 나머지 경로는 ui/ 폴더의 정적 파일로 응답
+    #   - ApiError → 해당 상태 코드, KeyError → 404, 그 밖의 예외 → 500
+    #   - 오류 본문: {"error": "..."}
+
     def do_GET(self):
         url = urlparse(self.path)
         if not url.path.startswith("/api/"):
@@ -84,10 +91,12 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 def make_server(host: str = "127.0.0.1", port: int = 8000) -> ThreadingHTTPServer:
+    """ui/ 폴더를 정적 파일 루트로 쓰는 서버 생성 (아직 시작하지 않음)"""
     return ThreadingHTTPServer((host, port), partial(Handler, directory=str(ROOT)))
 
 
 def run(host: str = "127.0.0.1", port: int = 8000) -> None:
+    """서버를 띄우고 Ctrl+C까지 요청 처리 (노트북에서는 스레드로 실행)"""
     httpd = make_server(host, port)
     print(f"http://{host}:{port} 에서 실행 중 (종료: Ctrl+C)")
     try:
