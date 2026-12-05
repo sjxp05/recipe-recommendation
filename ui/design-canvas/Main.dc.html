@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>대체 레시피 추천</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+*{box-sizing:border-box}
+button{font:inherit;cursor:pointer}
+button:focus-visible{outline:2px solid #D9772B;outline-offset:2px}
+.item:hover{border-color:#BFA88E !important}
+@media (min-width:900px){.app{height:100vh}.pane{overflow-y:auto;min-height:0}}
+@media (max-width:899px){.slots{grid-template-columns:minmax(0,1fr) !important}}
+a{color:#8A4B12}a:hover{color:#5E3209}
+</style>
+</helmet>
+<div class="app" style="min-height: 100vh; display: flex; flex-direction: column; background: #FBF7F1; color: #3B2E25; font-family: 'Noto Sans KR', system-ui, sans-serif">
+
+<header style="display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; padding: 18px 24px 2px; background: #FBF7F1">
+  <h1 style="margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -0.01em">대체 레시피 추천</h1>
+  <p style="margin: 0; font-size: 13px; color: #6E5E52">뺄 재료를 고르고 대체 재료를 선택하면, 그 재료로 만든 비슷한 레시피를 찾아드려요</p>
+</header>
+
+<sc-if value="{{loading}}" hint-placeholder-val="{{ false }}">
+  <p style="margin: 0; padding: 12px 24px; font-size: 13px; color: #6E5E52">레시피 데이터를 불러오는 중…</p>
+</sc-if>
+<sc-if value="{{failed}}" hint-placeholder-val="{{ false }}">
+  <p style="margin: 0; padding: 12px 24px; font-size: 13px; color: #9B2C1F">레시피 데이터를 불러오지 못했어요. 새로고침해 주세요.</p>
+</sc-if>
+
+<main class="slots" style="flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 0.72fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 16px; padding: 16px 20px 20px">
+
+  <section class="pane" aria-label="원본 레시피" style="background: #FFFFFF; border: 1px solid #E7DCCD; border-radius: 14px; padding: 24px 24px 28px">
+    <sc-if value="{{showOrigList}}" hint-placeholder-val="{{ true }}">
+      <h2 style="margin: 0; font-size: 18px; line-height: 1.5; font-weight: 700">레시피 목록</h2>
+      <p style="margin: 6px 0 16px; font-size: 12px; color: #6E5E52">레시피를 눌러 재료와 순서를 확인하세요</p>
+      <div style="display: flex; flex-direction: column; gap: 10px">
+        <sc-for list="{{origList}}" as="o" hint-placeholder-count="5">
+          <button type="button" class="item" onClick="{{o.open}}" style="display: flex; flex-direction: column; gap: 6px; width: 100%; padding: 14px 16px; border-radius: 12px; border: 1px solid #E2D5C4; background: #FFFFFF; color: #3B2E25; text-align: left">
+            <span style="display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; width: 100%">
+              <span style="font-size: 15px; font-weight: 700; line-height: 1.4">{{o.name}}</span>
+              <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#8C7B6D" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; margin-top: 2px"><path d="M9 6l6 6-6 6"></path></svg>
+            </span>
+          </button>
+        </sc-for>
+      </div>
+    </sc-if>
+    <sc-if value="{{showOrigDetail}}" hint-placeholder-val="{{ false }}">
+      <button type="button" onClick="{{backOrig}}" style="display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 8px 14px 8px 10px; border-radius: 999px; border: 1px solid #E2D5C4; background: #FFFFFF; color: #3B2E25; font-size: 13px; font-weight: 500">
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"></path></svg>
+        목록으로
+      </button>
+      <p style="margin: 20px 0 6px; font-size: 12px; font-weight: 500; color: #8A4B12">원본 레시피</p>
+      <h2 style="margin: 0; font-size: 22px; line-height: 1.35; font-weight: 700">{{orig.name}}</h2>
+
+      <div style="display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 24px 0 10px">
+        <h3 style="margin: 0; font-size: 15px; font-weight: 700">재료</h3>
+        <span style="font-size: 12px; color: #6E5E52">뺄 재료를 눌러보세요</span>
+      </div>
+      <div style="display: flex; flex-wrap: wrap; gap: 8px">
+        <sc-for list="{{orig.ingredients}}" as="ing" hint-placeholder-count="8">
+          <button type="button" class="item" onClick="{{ing.pick}}" aria-pressed="{{ing.pressed}}" style="padding: 8px 14px; min-height: 40px; border-radius: 999px; border: 1.5px solid {{ing.border}}; background: {{ing.bg}}; color: #3B2E25; font-size: 14px; text-decoration: {{ing.deco}}">{{ing.label}}</button>
+        </sc-for>
+      </div>
+
+      <h3 style="margin: 28px 0 12px; font-size: 15px; font-weight: 700">조리 과정</h3>
+      <ol style="margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 12px">
+        <sc-for list="{{orig.steps}}" as="st" hint-placeholder-count="5">
+          <li style="display: flex; gap: 12px; align-items: flex-start">
+            <span aria-hidden="true" style="flex: none; width: 26px; height: 26px; border-radius: 999px; background: #FBE3CC; color: #6B3A0E; font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center">{{st.num}}</span>
+            <span style="font-size: 14px; line-height: 1.6; padding-top: 2px">{{st.text}}</span>
+          </li>
+        </sc-for>
+      </ol>
+    </sc-if>
+  </section>
+
+  <section class="pane" aria-label="대체 재료 선택" style="background: #FFFFFF; border: 1px solid #E7DCCD; border-radius: 14px; padding: 24px 20px 28px">
+    <sc-if value="{{noTarget}}" hint-placeholder-val="{{ true }}">
+      <p style="margin: 0; font-size: 13px; line-height: 1.6; color: #6E5E52">왼쪽에서 레시피를 열고 뺄 재료를 누르면 여기에 대체 재료 후보가 나와요.</p>
+    </sc-if>
+    <sc-if value="{{hasTarget}}" hint-placeholder-val="{{ false }}">
+      <h2 style="margin: 0; font-size: 18px; line-height: 1.6; font-weight: 700">
+        <span style="display: inline-block; padding: 2px 12px; margin-right: 6px; border-radius: 999px; background: #FBE3CC; color: #6B3A0E; text-decoration: line-through; font-size: 16px">{{targetLabel}}</span>무엇으로 대체하시겠어요?
+      </h2>
+      <sc-if value="{{hasSubs}}" hint-placeholder-val="{{ true }}">
+        <p style="margin: 10px 0 14px; font-size: 12px; color: #6E5E52">대체 재료 후보 {{subCount}}개</p>
+        <div style="display: flex; flex-direction: column; gap: 8px">
+          <sc-for list="{{subs}}" as="s" hint-placeholder-count="3">
+            <button type="button" class="item" onClick="{{s.pick}}" aria-pressed="{{s.pressed}}" style="display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 48px; padding: 10px 14px; border-radius: 10px; border: 1.5px solid {{s.border}}; background: {{s.bg}}; color: #3B2E25; text-align: left">
+              <span style="font-size: 15px; font-weight: 500">{{s.label}}</span>
+              <span style="flex: none; font-size: 12px; color: #5C5046">레시피 {{s.count}}개</span>
+            </button>
+          </sc-for>
+        </div>
+      </sc-if>
+      <sc-if value="{{noSubs}}" hint-placeholder-val="{{ false }}">
+        <p style="margin: 14px 0 0; font-size: 13px; line-height: 1.6; color: #6E5E52">이 재료는 아직 대체 후보가 없어요. 다른 재료를 골라보세요.</p>
+      </sc-if>
+    </sc-if>
+  </section>
+
+  <section class="pane" aria-label="대체 레시피" style="background: #FFFFFF; border: 1px solid #E7DCCD; border-radius: 14px; padding: 24px 24px 28px">
+    <sc-if value="{{showList}}" hint-placeholder-val="{{ false }}">
+      <h2 style="margin: 0; font-size: 18px; line-height: 1.5; font-weight: 700">{{subLabel}}(으)로 바꾼 유사 레시피</h2>
+      <p style="margin: 6px 0 16px; font-size: 12px; color: #6E5E52">레시피 {{resultCount}}개 · 유사도 높은 순</p>
+      <div style="display: flex; flex-direction: column; gap: 10px">
+        <sc-for list="{{results}}" as="r" hint-placeholder-count="4">
+          <button type="button" class="item" onClick="{{r.open}}" style="display: flex; flex-direction: column; gap: 8px; width: 100%; padding: 14px 16px; border-radius: 12px; border: 1px solid #E2D5C4; background: #FFFFFF; color: #3B2E25; text-align: left">
+            <span style="display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; width: 100%">
+              <span style="font-size: 15px; font-weight: 700; line-height: 1.4">{{r.name}}</span>
+              <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#8C7B6D" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex: none; margin-top: 2px"><path d="M9 6l6 6-6 6"></path></svg>
+            </span>
+            <span style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12px; color: #5C5046">
+              <span style="padding: 2px 10px; border-radius: 999px; background: #E3EDD3; color: #2F4A14; font-weight: 500">{{r.match}}</span>
+              <span>유사도 {{r.score}}</span>
+            </span>
+          </button>
+        </sc-for>
+      </div>
+    </sc-if>
+
+    <sc-if value="{{showDetail}}" hint-placeholder-val="{{ false }}">
+      <button type="button" onClick="{{back}}" style="display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 8px 14px 8px 10px; border-radius: 999px; border: 1px solid #E2D5C4; background: #FFFFFF; color: #3B2E25; font-size: 13px; font-weight: 500">
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"></path></svg>
+        목록으로
+      </button>
+      <p style="margin: 20px 0 6px; font-size: 12px; font-weight: 500; color: #4E6B26">대체 레시피</p>
+      <h2 style="margin: 0; font-size: 22px; line-height: 1.35; font-weight: 700">{{detail.name}}</h2>
+      <p style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 8px 0 0; font-size: 13px; color: #6E5E52"><span style="padding: 2px 10px; border-radius: 999px; background: #F3ECE3; color: #3B2E25; font-weight: 500">유사도 {{detail.score}}</span></p>
+      <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; font-size: 13px">
+        <span style="padding: 3px 12px; border-radius: 999px; background: #FBE3CC; color: #6B3A0E; text-decoration: line-through">{{targetLabel}}</span>
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#8C7B6D" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"></path></svg>
+        <span style="padding: 3px 12px; border-radius: 999px; background: #E3EDD3; color: #2F4A14; font-weight: 500">{{detail.match}}</span>
+      </div>
+
+      <h3 style="margin: 24px 0 10px; font-size: 15px; font-weight: 700">재료</h3>
+      <ul style="margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 8px">
+        <sc-for list="{{detail.ingredients}}" as="di" hint-placeholder-count="8">
+          <li style="padding: 8px 14px; border-radius: 999px; border: 1.5px solid {{di.border}}; background: {{di.bg}}; color: {{di.fg}}; font-size: 14px; font-weight: {{di.weight}}">{{di.label}}</li>
+        </sc-for>
+      </ul>
+
+      <h3 style="margin: 28px 0 12px; font-size: 15px; font-weight: 700">조리 과정</h3>
+      <ol style="margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 12px">
+        <sc-for list="{{detail.steps}}" as="ds" hint-placeholder-count="5">
+          <li style="display: flex; gap: 12px; align-items: flex-start">
+            <span aria-hidden="true" style="flex: none; width: 26px; height: 26px; border-radius: 999px; background: #E3EDD3; color: #2F4A14; font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center">{{ds.num}}</span>
+            <span style="font-size: 14px; line-height: 1.6; padding-top: 2px">{{ds.text}}</span>
+          </li>
+        </sc-for>
+      </ol>
+    </sc-if>
+  </section>
+
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+// 데모 데이터: recipes_raw_v3.csv에서 뽑은 원본 7개 + 결과 레시피.
+// 실제 연결 시 loadData / 대체 후보 / 결과 목록 부분을 모델 API 응답으로 바꾸면 된다.
+//   { recipes: { [id]: { name, ingredients[], steps[] } },
+//     demos:   [ { id, substitutes: { [원래 재료]: [ { name, results: [ { id, score, match } ] } ] } } ] }
+var DATA_URL = '/_blob/ac32556a68ac0d23c519c047ab20dee4';
+
+function titleCase(s) {
+  return String(s || '')
+    .replace(/ s( |$)/g, "'s$1")
+    .replace(/(^|\s)([a-z])/g, function (m, a, b) { return a + b.toUpperCase(); });
+}
+function cleanStep(s) {
+  var t = String(s || '').replace(/\s+([,.;:!?])/g, '$1').trim();
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+function metaOf(r) {
+  return '재료 ' + r.ingredients.length + '개 · ' + r.steps.length + '단계';
+}
+function stepsOf(r) {
+  return r.steps.map(function (t, i) { return { num: i + 1, text: cleanStep(t) }; });
+}
+
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { data: null, failed: false, demo: null, target: null, sub: null, detail: null };
+  }
+
+  componentDidMount() {
+    var self = this;
+    fetch(DATA_URL)
+      .then(function (r) { if (!r.ok) throw new Error('load'); return r.json(); })
+      .then(function (d) { self.setState({ data: d }); })
+      .catch(function () { self.setState({ failed: true }); });
+  }
+
+  renderVals() {
+    var self = this;
+    var s = this.state || {};
+    var d = s.data;
+    var accent = '#D9772B';
+    var out = {
+      loading: !d && !s.failed, failed: !!s.failed, ready: !!d,
+      origList: [], showOrigList: false, showOrigDetail: false, orig: { ingredients: [], steps: [] },
+      backOrig: function () { self.setState({ demo: null, target: null, sub: null, detail: null }); },
+      noTarget: true, hasTarget: false, targetLabel: '', subs: [], subCount: 0, hasSubs: false, noSubs: false,
+      showList: false, showDetail: false, subLabel: '', results: [], resultCount: 0,
+      detail: { ingredients: [], steps: [] },
+      back: function () { self.setState({ detail: null }); }
+    };
+    if (!d) return out;
+
+    // 슬롯 1: 목록
+    out.origList = d.demos.map(function (o, i) {
+      var r = d.recipes[o.id];
+      return {
+        name: titleCase(r.name), meta: metaOf(r),
+        open: function () { self.setState({ demo: i, target: null, sub: null, detail: null }); }
+      };
+    });
+    var demo = s.demo == null ? null : d.demos[s.demo];
+    out.showOrigList = !demo; out.showOrigDetail = !!demo;
+    if (!demo) return out;
+
+    // 슬롯 1: 상세
+
+    var rec = d.recipes[demo.id];
+    out.orig = {
+      name: titleCase(rec.name),
+      meta: metaOf(rec),
+      steps: stepsOf(rec),
+      ingredients: rec.ingredients.map(function (n) {
+        var on = n === s.target;
+        return {
+          label: n, pressed: on ? 'true' : 'false',
+          bg: on ? '#FBE3CC' : '#FFFFFF', border: on ? accent : '#E2D5C4', deco: on ? 'line-through' : 'none',
+          pick: function () {
+            self.setState(on ? { target: null, sub: null, detail: null } : { target: n, sub: null, detail: null });
+          }
+        };
+      })
+    };
+    if (!s.target) return out;
+
+    // 슬롯 2
+    var cands = demo.substitutes[s.target] || [];
+    out.noTarget = false; out.hasTarget = true; out.targetLabel = s.target;
+    out.subCount = cands.length; out.hasSubs = cands.length > 0; out.noSubs = cands.length === 0;
+    out.subs = cands.map(function (c) {
+      var on = c.name === s.sub;
+      return {
+        label: c.name, count: c.results.length, pressed: on ? 'true' : 'false',
+        bg: on ? '#E3EDD3' : '#FFFFFF', border: on ? '#6E8F3E' : '#E2D5C4',
+        pick: function () { self.setState({ sub: c.name, detail: null }); }
+      };
+    });
+    var picked = cands.filter(function (c) { return c.name === s.sub; })[0];
+    if (!picked) return out;
+
+    // 슬롯 3
+    out.subLabel = picked.name;
+    out.results = picked.results.map(function (r) {
+      var rr = d.recipes[r.id];
+      return {
+        name: titleCase(rr.name), meta: metaOf(rr), match: r.match,
+        score: Math.min(r.score, 1).toFixed(2),
+        open: function () { self.setState({ detail: r.id }); }
+      };
+    });
+    out.resultCount = out.results.length;
+    var hit = s.detail ? picked.results.filter(function (r) { return r.id === s.detail; })[0] : null;
+    out.showList = !hit; out.showDetail = !!hit;
+    if (hit) {
+      var dr = d.recipes[hit.id];
+      out.detail = {
+        name: titleCase(dr.name), meta: metaOf(dr), match: hit.match, steps: stepsOf(dr),
+        score: Math.min(hit.score, 1).toFixed(2),
+        ingredients: dr.ingredients.map(function (n) {
+          var isSub = n === hit.match;
+          return {
+            label: n,
+            bg: isSub ? '#E3EDD3' : '#FFFFFF', border: isSub ? '#6E8F3E' : '#E2D5C4',
+            fg: isSub ? '#2F4A14' : '#3B2E25', weight: isSub ? '700' : '400'
+          };
+        })
+      };
+    }
+    return out;
+  }
+}
+</script>
+</body>
+</html>

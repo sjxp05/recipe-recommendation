@@ -12,6 +12,9 @@
 __pycache__/
 *.pyc
 
+### React ###
+node_modules/
+
 .env
 
 tmp/
