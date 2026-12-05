@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>대체 레시피 추천</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app">
+    <header class="top">
+      <h1>대체 레시피 추천</h1>
+      <p>뺄 재료를 고르고 대체 재료를 선택하면, 그 재료로 만든 비슷한 레시피를 찾아드려요</p>
+    </header>
+
+    <p id="status" class="status" hidden></p>
+
+    <main class="slots">
+      <!-- 슬롯 1: 원본 레시피 목록 → 상세 -->
+      <section id="slot1" class="pane" aria-label="원본 레시피"></section>
+      <!-- 슬롯 2: 대체 재료 선택 (좁은 열) -->
+      <section id="slot2" class="pane pane--narrow" aria-label="대체 재료 선택"></section>
+      <!-- 슬롯 3: 대체 레시피 목록 → 상세 (대체 재료 선택 전에는 비워둠) -->
+      <section id="slot3" class="pane" aria-label="대체 레시피"></section>
+    </main>
+  </div>
+
+  <!-- 데이터는 server.py의 /api/... 에서 받는다 (python server.py 로 실행) -->
+  <script src="app.js"></script>
+</body>
+</html>
