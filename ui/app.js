@@ -29,13 +29,13 @@
     getSubstitutes: function (recipeId, ingredientName) {
       return getJSON('/substitutes', { recipe_id: recipeId, ingredient_name: ingredientName });
     },
-    /** 대체할 재료 선택 → [{ id, name, similarity }] */
-    getSubstituteRecipes: function (recipeId, ingredientName) {
-      return getJSON('/substitute-recipes', { recipe_id: recipeId, ingredient_name: ingredientName });
+    /** 대체할 재료 선택 → [{ id, name, similarity }] (removed: 뺄 재료) */
+    getSubstituteRecipes: function (recipeId, ingredientName, removed) {
+      return getJSON('/substitute-recipes', { recipe_id: recipeId, ingredient_name: ingredientName, removed: removed });
     },
-    /** 대체 레시피 상세 → { id, name, ingredients, steps, similarity } */
-    getSubstituteRecipe: function (id) {
-      return getJSON('/substitute-recipes/' + encodeURIComponent(id));
+    /** 대체 레시피 상세 → { id, name, ingredients, steps, similarity, matched } */
+    getSubstituteRecipe: function (id, ingredientName) {
+      return getJSON('/substitute-recipes/' + encodeURIComponent(id), { ingredient_name: ingredientName });
     }
   };
 
@@ -76,18 +76,6 @@
   }
   function simText(v) {
     return typeof v === 'number' && isFinite(v) ? v.toFixed(2) : '-';
-  }
-  // 상세 재료 중 대체 재료에 해당하는지 판단
-  //   - 소문자 단어로 나누고 끝의 s/es를 뗀 뒤, 짧은 쪽의 단어가 모두 긴 쪽에 있으면 같은 재료
-  function words(s) {
-    return String(s || '').toLowerCase().split(/[^a-z0-9-]+/).filter(Boolean)
-      .map(function (w) { return w.replace(/(es|s)$/, ''); });
-  }
-  function sameIngredient(a, b) {
-    const A = words(a), B = words(b);
-    if (!A.length || !B.length) return false;
-    const short = A.length <= B.length ? A : B, long = A.length <= B.length ? B : A;
-    return short.every(function (w) { return long.indexOf(w) !== -1; });
   }
 
   const ICON_CHEV = '<svg class="card__chev" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#8C7B6D" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>';
@@ -170,7 +158,7 @@
       '<span class="pill pill--in">' + esc(state.sub) + '</span></div>' +
       '<h3 class="section-title" style="margin:24px 0 10px">재료</h3>' +
       '<ul class="chips">' + (r.ingredients || []).map(function (n) {
-        return '<li class="chip' + (sameIngredient(n, state.sub) ? ' chip--sub' : '') + '">' + esc(n) + '</li>';
+        return '<li class="chip' + ((r.matched || []).indexOf(n) !== -1 ? ' chip--sub' : '') + '">' + esc(n) + '</li>';
       }).join('') + '</ul>' +
       '<h3 class="section-title section-title--steps">조리 과정</h3>' +
       stepsHtml(r.steps, true);
@@ -248,13 +236,13 @@
     'pick-sub': function (btn) {
       const sub = state.subs[Number(btn.dataset.i)].ingredient_name;
       run(3, function () { resetFrom('sub'); state.sub = sub; },
-        function () { return api.getSubstituteRecipes(state.orig.id, sub); },
+        function () { return api.getSubstituteRecipes(state.orig.id, sub, state.target); },
         function (results) { state.results = results || []; });
     },
     'open-result': function (btn) {
       const item = state.results[Number(btn.dataset.i)];
       run(3, null,
-        function () { return api.getSubstituteRecipe(item.id); },
+        function () { return api.getSubstituteRecipe(item.id, state.sub); },
         function (r) {
           if (r && r.similarity == null) r.similarity = item.similarity; // 상세에 유사도가 없으면 목록 값 사용
           state.detail = r; el.s3.scrollTop = 0;

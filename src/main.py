@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import csv
 import io
 import sys
@@ -65,6 +66,7 @@ class App:
         str, list[tuple[str, float]]
     ]  # 원본 레시피 ID -> [(재료, 기여도)]
     recipe_names: dict[str, str]
+    recipe_steps: dict[str, list[str]]  # 원본 레시피 ID -> 조리 단계 목록
     contribution_path: Path
     taxonomy_path: Path  # 대체 재료 분류 CSV (food_group, category, base_ingredient, ingredient)
     top_k: int
@@ -73,12 +75,20 @@ class App:
         return f"[{raw_id}] {self.recipe_names.get(raw_id, '(이름 없음)')}"
 
 
-def _read_recipe_names(path: Path) -> dict[str, str]:
+def _read_recipes(path: Path) -> tuple[dict[str, str], dict[str, list[str]]]:
+    """레시피 CSV를 ({원본 레시피 ID: 이름}, {원본 레시피 ID: 조리 단계 목록})으로 읽음"""
     csv.field_size_limit(10**9)  # steps 컬럼이 기본 한도보다 길 수 있음
+    names: dict[str, str] = {}
+    steps: dict[str, list[str]] = {}
     with path.open(encoding="utf-8-sig", newline="") as handle:
-        return {
-            row["id"].strip(): row["name"].strip() for row in csv.DictReader(handle)
-        }
+        for row in csv.DictReader(handle):
+            recipe_id = row["id"].strip()
+            names[recipe_id] = row["name"].strip()
+            # steps 컬럼은 "['단계 1', '단계 2']" 형태의 파이썬 리스트 문자열
+            steps[recipe_id] = [
+                str(step).strip() for step in ast.literal_eval(row["steps"])
+            ]
+    return names, steps
 
 
 def load_app(args: argparse.Namespace) -> App:
@@ -135,6 +145,7 @@ def load_app(args: argparse.Namespace) -> App:
         contributions[recipe_id].append((name, weight))
     for rows in contributions.values():
         rows.sort(key=lambda row: -row[1])
+    recipe_names, recipe_steps = _read_recipes(args.recipes)
 
     return App(
         data=data,
@@ -146,7 +157,8 @@ def load_app(args: argparse.Namespace) -> App:
             name: i for i, name in enumerate(data["Ingredient"].ingredient_name)
         },
         contributions=dict(contributions),
-        recipe_names=_read_recipe_names(args.recipes),
+        recipe_names=recipe_names,
+        recipe_steps=recipe_steps,
         contribution_path=args.contributions,
         taxonomy_path=args.taxonomy,
         top_k=args.top_k,
@@ -303,8 +315,16 @@ def _member_examples(app: App, base_ingredient: str, limit: int = 3) -> str:
     return ", ".join(names[:limit]) + extra
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+def _positive_int(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("1 이상이어야 합니다")
+    return value
+
+
+def build_parser(description: str | None = None) -> argparse.ArgumentParser:
+    """모델·데이터 경로와 후보 개수 인자 (웹 서버 ui/server.py도 같은 인자를 씀)"""
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--stage1-data", type=Path, default=STAGE1_EMBEDDINGS)
     parser.add_argument("--data", type=Path, default=STAGE2_EMBEDDINGS)
     parser.add_argument("--stage1-checkpoint", type=Path, default=STAGE1_CHECKPOINT)
@@ -314,10 +334,14 @@ def main() -> None:
     parser.add_argument(
         "--taxonomy", type=Path, default=SUBSTITUTE_CSV, help="대체 재료 분류 CSV"
     )
-    parser.add_argument("--top-k", type=int, default=10, help="후보로 보여줄 개수")
-    args = parser.parse_args()
-    if args.top_k < 1:
-        parser.error("--top-k는 1 이상이어야 합니다")
+    parser.add_argument(
+        "--top-k", type=_positive_int, default=10, help="후보로 보여줄 개수"
+    )
+    return parser
+
+
+def main() -> None:
+    args = build_parser(__doc__.splitlines()[0]).parse_args()
     if not sys.stdin.isatty() and isinstance(sys.stdin, io.TextIOWrapper):
         # PowerShell 파이프 등으로 들어온 입력 앞의 BOM 제거
         sys.stdin.reconfigure(encoding="utf-8-sig")
