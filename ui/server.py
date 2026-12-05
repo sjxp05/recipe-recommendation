@@ -1,6 +1,7 @@
 """화면(index.html)과 API를 함께 띄우는 로컬 서버 (모델과 추천은 src/main.py의 함수를 그대로 사용)
 
 실행: 프로젝트 루트에서 `python -m ui.server` (http://localhost:8000)
+  - 서버가 준비되면 기본 브라우저로 화면을 엶 (끄기: --no-browser)
   - 포트 변경: `python -m ui.server --port 9000`
   - 모델·데이터 경로, --top-k 등 src/main.py와 같은 인자를 받음
 
@@ -19,6 +20,7 @@ from __future__ import annotations
 import json
 import threading
 import traceback
+import webbrowser
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -182,10 +184,20 @@ def make_server(app: App, host: str = "127.0.0.1", port: int = 8000) -> Threadin
     return httpd
 
 
-def run(app: App, host: str = "127.0.0.1", port: int = 8000) -> None:
-    """서버를 띄우고 Ctrl+C까지 요청 처리 (노트북에서는 스레드로 실행)"""
+def run(
+    app: App, host: str = "127.0.0.1", port: int = 8000, open_browser: bool = False
+) -> None:
+    """서버를 띄우고 Ctrl+C까지 요청 처리 (노트북에서는 스레드로 실행)
+
+    open_browser: 서버가 포트를 연 뒤 기본 브라우저로 화면을 엶
+    """
     httpd = make_server(app, host, port)
-    print(f"http://{host}:{port} 에서 실행 중 (종료: Ctrl+C)")
+    # 0.0.0.0 등 모든 주소로 열었으면 브라우저는 이 컴퓨터 주소로 접속
+    url = f"http://{'127.0.0.1' if host in ('', '0.0.0.0', '::') else host}:{port}"
+    print(f"{url} 에서 실행 중 (종료: Ctrl+C)")
+    if open_browser:
+        # 포트는 이미 열려 있으므로 serve_forever 전에 열어도 요청은 대기했다가 처리됨
+        webbrowser.open(url)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
@@ -198,6 +210,9 @@ def main() -> None:
     parser = build_parser(__doc__.splitlines()[0])
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument(
+        "--no-browser", action="store_true", help="시작할 때 브라우저를 열지 않음"
+    )
     args = parser.parse_args()
 
     print("모델과 데이터를 불러오는 중...")
@@ -205,7 +220,7 @@ def main() -> None:
     print(
         f"레시피 {len(app.recipe_index)}개, 재료 정보가 있는 레시피 {len(app.contributions)}개"
     )
-    run(app, args.host, args.port)
+    run(app, args.host, args.port, open_browser=not args.no_browser)
 
 
 if __name__ == "__main__":

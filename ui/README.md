@@ -9,13 +9,15 @@
 - 프로젝트 루트에서 실행 (모델·데이터 경로가 루트 기준)
 
 ```bash
-python -m ui.server              # → http://localhost:8000
+python -m ui.server              # → http://localhost:8000 (브라우저로 화면 자동 열림)
+python -m ui.server --no-browser # 브라우저 자동 열기 끄기
 python -m ui.server --port 9000
 python -m ui.server --top-k 5 --stage2-checkpoint <2단계 체크포인트>
 ```
 
 - `--top-k`, `--stage1-checkpoint`, `--stage2-checkpoint` 등 `python -m src.main`과 같은 인자 사용
 - 모델은 시작할 때 한 번만 불러오고 모든 요청에서 공유
+- 모델을 다 불러온 뒤 기본 브라우저로 화면을 엶 (불러오는 동안은 열리지 않음)
 - `index.html`을 파일로 직접 열면 API 호출 불가 (반드시 서버로 실행)
 
 ## 파일
@@ -24,7 +26,6 @@ python -m ui.server --top-k 5 --stage2-checkpoint <2단계 체크포인트>
 | ----------------------------------- | ------------------------------------------------------------------------------------------------ |
 | `server.py`                         | 정적 파일 + `/api/...` 서버. `src/main.py`의 `load_app`, `find_substitutes`, `find_recipes` 호출 |
 | `index.html`, `style.css`, `app.js` | 화면                                                                                             |
-| `design-canvas/Main.dc.html`        | Claude 디자인 캔버스용 원본 (캔버스 안에서만 동작)                                               |
 
 ## API
 
