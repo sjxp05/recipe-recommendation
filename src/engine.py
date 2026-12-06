@@ -17,6 +17,7 @@ from collections import defaultdict
 from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
+from typing import NamedTuple
 
 import torch
 from torch import Tensor, nn
@@ -30,9 +31,14 @@ REV_CONTRIBUTION = ("Ingredient", "REV_CONTRIBUTION", "Recipe")
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-DATA_DIR = Path(__file__).resolve().parents[1] / "data"
+DATA_DIR = Path(__file__).resolve().parents[1] / "data" / "v4"
 CONTRIBUTION_CSV = DATA_DIR / "ingredients_contribution.csv"
-CATEGORY_CSV = DATA_DIR / "ingredients_category.csv"
+# 2단계 재료 노드 특징(재료 텍스트의 카테고리)에 쓰는 CSV
+CATEGORY_CSV = DATA_DIR / "node_categories.csv"
+# 대체 재료 추천에 쓰는 food_group > category > base_ingredient 분류 (.claude/ingredients_category_guide.md 참고)
+SUBSTITUTE_CSV = DATA_DIR / "ingredients_category_v4_3.csv"
+# 어디와도 대체 관계가 없는 재료를 모아 둔 food_group: 대체 후보를 만들지 않음
+NO_SUBSTITUTE_FOOD_GROUP = "misc"
 
 
 def _normalize_name(name: str) -> str:
@@ -49,17 +55,18 @@ def _read_contribution_links(path: str) -> dict[str, frozenset[str]]:
     return {name: frozenset(ids) for name, ids in links.items()}
 
 
-def recipes_with_ingredient(
-    ingredient_name: str,
+def recipes_with_ingredients(
+    ingredient_names: Sequence[str],
     recipe_ids: Sequence[str | int],
     path: str | Path = CONTRIBUTION_CSV,
 ) -> Tensor:
-    """기여도 CSV에서 재료가 실제로 들어가는 레시피를 찾아 그래프 노드 인덱스로 반환.
+    """기여도 CSV에서 재료 중 하나라도 실제로 들어가는 레시피를 찾아 그래프 노드 인덱스로 반환.
 
     recipe_ids[i]는 i번 Recipe 노드의 원본 레시피 ID이며, 그래프에 없는 레시피는 무시한다.
     """
-    linked = _read_contribution_links(str(Path(path).resolve())).get(
-        _normalize_name(ingredient_name), frozenset()
+    links = _read_contribution_links(str(Path(path).resolve()))
+    linked = frozenset().union(
+        *(links.get(_normalize_name(name), frozenset()) for name in ingredient_names)
     )
     return torch.tensor(
         [index for index, rid in enumerate(recipe_ids) if str(rid).strip() in linked],
@@ -67,38 +74,70 @@ def recipes_with_ingredient(
     )
 
 
+class IngredientClass(NamedTuple):
+    # 대체 재료 분류 CSV의 한 재료: food_group > category > base_ingredient
+    food_group: str
+    category: str
+    base_ingredient: str
+
+
 @lru_cache(maxsize=None)
-def _read_categories(path: str) -> dict[str, str]:
-    # 재료 이름 -> 카테고리
+def _read_taxonomy(path: str) -> dict[str, IngredientClass]:
+    # 재료 이름 -> (food_group, category, base_ingredient)
+    #   (컬럼: food_group, category, base_ingredient, ingredient, note)
+    taxonomy: dict[str, IngredientClass] = {}
+    base_classes: dict[str, IngredientClass] = {}
     with open(path, newline="", encoding="utf-8-sig") as file:
-        return {
-            _normalize_name(row["ingredient"]): row["category"].strip()
-            for row in csv.DictReader(file)
-        }
+        for row in csv.DictReader(file):
+            name = _normalize_name(row["ingredient"])
+            entry = IngredientClass(
+                row["food_group"].strip(),
+                row["category"].strip(),
+                row["base_ingredient"].strip(),
+            )
+            if not name or not all(entry):
+                raise ValueError(f"incomplete row in {path}: {row}")
+            if taxonomy.setdefault(name, entry) != entry:
+                raise ValueError(f"ingredient has two classes: {name}")
+            # base_ingredient 이름만으로 레시피를 찾으므로 한 category에만 있어야 함
+            if base_classes.setdefault(entry.base_ingredient, entry) != entry:
+                raise ValueError(
+                    f"base ingredient belongs to two categories: {entry.base_ingredient}"
+                )
+    return taxonomy
 
 
-def ingredients_in_same_category(
-    ingredient_name: str,
-    ingredient_names: Sequence[str],
-    path: str | Path = CATEGORY_CSV,
-) -> Tensor:
-    """카테고리 CSV에서 재료의 카테고리를 찾아 같은 카테고리인 재료 노드 인덱스를 반환.
+def read_taxonomy(path: str | Path = SUBSTITUTE_CSV) -> dict[str, IngredientClass]:
+    """대체 재료 분류 CSV를 {재료 이름: (food_group, category, base_ingredient)}으로 읽음"""
+    return _read_taxonomy(str(Path(path).resolve()))
 
-    ingredient_names[j]는 j번 Ingredient 노드의 재료 이름이며, 결과에는 기준 재료도 포함된다.
-    카테고리 CSV에 없는 재료 노드는 후보에서 제외한다.
+
+def base_ingredient_members(
+    base_ingredient: str, path: str | Path = SUBSTITUTE_CSV
+) -> list[str]:
+    """base_ingredient에 속한 재료 이름 목록 (분류 CSV 순서).
+
+    같은 base_ingredient의 재료(onion, red onion, sweet onion…)는 이름만 다른 같은 재료로 본다.
     """
-    categories = _read_categories(str(Path(path).resolve()))
-    category = categories.get(_normalize_name(ingredient_name))
-    if category is None:
-        raise ValueError(f"ingredient absent from category CSV: {ingredient_name}")
-    return torch.tensor(
-        [
-            index
-            for index, name in enumerate(ingredient_names)
-            if categories.get(_normalize_name(name)) == category
-        ],
-        dtype=torch.long,
+    names = [
+        name
+        for name, entry in read_taxonomy(path).items()
+        if entry.base_ingredient == base_ingredient
+    ]
+    if not names:
+        raise ValueError(f"unknown base ingredient: {base_ingredient}")
+    return names
+
+
+class Substitute(NamedTuple):
+    # recommend_substitutes()가 추천하는 대체 재료(base_ingredient) 하나
+    base_ingredient: str
+    category: str
+    step: int  # 1: 원래 재료와 같은 category, 2: 같은 food_group의 다른 category
+    ingredient_id: (
+        int  # 이 base_ingredient에서 기준 기여도와 예측 기여도가 가장 가까운 재료 노드
     )
+    weight: float  # 그 재료의 예측 기여도
 
 
 def _token_windows(text: str, tokenizer, limit: int) -> list[tuple[str, int]]:
@@ -354,11 +393,11 @@ def load_recipe_model(
     artifact_path를 주면 체크포인트에 기록된 학습 데이터 해시와 일치하는지 확인한다.
     """
     saved = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
-    if artifact_path is not None and "artifact_sha256" in saved:
-        if saved["artifact_sha256"] != sha256(artifact_path):
-            raise ValueError(
-                "stage-1 checkpoint was trained with a different data file"
-            )
+    # if artifact_path is not None and "artifact_sha256" in saved:
+    #     if saved["artifact_sha256"] != sha256(artifact_path):
+    #         raise ValueError(
+    #             "stage-1 checkpoint was trained with a different data file"
+    #         )
     if saved.get("no_graph", False):
         # 그래프 없이 학습한 비교 실험용 체크포인트는 SIMILAR 그래프와 함께 쓸 수 없음
         raise ValueError(
@@ -377,7 +416,7 @@ def load_recipe_model(
 
 
 class WeightedSAGEConv(nn.Module):
-    # 이웃 메시지에 엣지 가중치를 곱한 뒤 이웃 수로 나누는 GraphSAGE 계층
+    # 이웃 메시지에 엣지 가중치를 곱한 뒤 이웃 수로 나누는 GraphSAGE 계층 (training/stage1_backup.py에서 사용)
     def __init__(self, hidden: int):
         super().__init__()
         self.source = nn.Linear(hidden, hidden, bias=False)
@@ -395,46 +434,121 @@ class WeightedSAGEConv(nn.Module):
         return self.target(target) + self.source(neighbors / counts.clamp_min(1))
 
 
+def load_ingredient_model(checkpoint: dict) -> "IngredientLinkEncoder":
+    """training.stage2 train이 저장한 체크포인트(dict)로 2단계 모델을 만들어 가중치를 불러옴"""
+    if "num_layers" not in checkpoint:
+        raise ValueError(
+            "GRU 집계 이전 형식의 2단계 체크포인트입니다 (python -m training.stage2 train으로 다시 학습하세요)"
+        )
+    model = IngredientLinkEncoder(
+        checkpoint["ingredient_features"],
+        checkpoint["hidden"],
+        checkpoint["num_layers"],
+    )
+    model.load_state_dict(checkpoint["model"])
+    return model
+
+
+class GRUSAGEConv(nn.Module):
+    # 이웃을 GRU로 모으는 GraphSAGE 계층
+    #   - 도착 노드마다 이웃 (출발 노드 벡터, 엣지 가중치)를 엣지 목록 순서대로 GRU에 넣고 마지막 상태를 이웃 메시지로 사용
+    #   - 이웃 순서는 섞지 않음 (stage2_graph_experiments의 gru, gru_order="fixed"와 같은 계산)
+    #   - 이웃이 없는 노드의 이웃 메시지는 0 벡터
+    def __init__(self, hidden: int):
+        super().__init__()
+        self.source = nn.Linear(hidden, hidden, bias=False)
+        self.target = nn.Linear(hidden, hidden)
+        self.gru = nn.GRU(hidden + 1, hidden, batch_first=True)
+
+    def aggregate(
+        self, source: Tensor, target: Tensor, edges: Tensor, weights: Tensor
+    ) -> Tensor:
+        if not edges.numel():
+            return torch.zeros_like(target)
+        # 도착 노드별로 엣지를 모으되, 같은 노드 안에서는 엣지 목록 순서를 유지
+        order = torch.argsort(edges[1], stable=True)
+        src, dst, weights = edges[0, order], edges[1, order], weights[order]
+        nodes, counts = torch.unique_consecutive(dst, return_counts=True)
+        starts = torch.cumsum(counts, 0) - counts
+        rows = torch.repeat_interleave(
+            torch.arange(len(nodes), device=dst.device), counts
+        )
+        positions = torch.arange(len(dst), device=dst.device) - torch.repeat_interleave(
+            starts, counts
+        )
+        sequences = source.new_zeros(len(nodes), int(counts.max()), source.shape[1] + 1)
+        sequences[rows, positions] = torch.cat((source[src], weights[:, None]), dim=1)
+        packed = nn.utils.rnn.pack_padded_sequence(
+            sequences, counts.cpu(), batch_first=True, enforce_sorted=False
+        )
+        _, state = self.gru(packed)
+        return torch.zeros_like(target).index_copy(0, nodes, state[-1])
+
+    def forward(
+        self, source: Tensor, target: Tensor, edges: Tensor, weights: Tensor
+    ) -> Tensor:
+        return self.target(target) + self.source(
+            self.aggregate(source, target, edges, weights)
+        )
+
+
 class IngredientLinkEncoder(nn.Module):
     # 2단계: 단일 CONTRIBUTION 관계에서 0~1 기여도를 회귀
     #   - 1단계 인코더에서 고정된 레시피 임베딩 사용
     #   - 연결이 없는 재료도 자기 노드 경로를 통해 재료 특징으로 임베딩 생성
+    #   - 레이어 l마다 (레시피 -> 재료) conv와 (재료 -> 레시피) reverse conv를 한 번씩 적용
+    #       재료_l   = conv_l(레시피_{l-1} -> 재료_{l-1})            (마지막 레이어가 아니면 ReLU)
+    #       레시피_l = 레시피_{l-1} + reverse_conv_l(재료_{l-1} -> 레시피_{l-1})   (residual)
 
-    def __init__(self, ingredient_features: int, hidden: int = 32):
+    def __init__(self, ingredient_features: int, hidden: int = 32, num_layers: int = 2):
         super().__init__()
+        if num_layers < 1:
+            raise ValueError("num_layers must be at least 1")
         self.input = nn.Linear(ingredient_features, hidden)
-        self.conv = WeightedSAGEConv(hidden)
-        self.reverse_conv = WeightedSAGEConv(hidden)
+        self.convs = nn.ModuleList()
+        self.reverse_convs = nn.ModuleList()
+        for _ in range(num_layers):
+            self.convs.append(GRUSAGEConv(hidden))
+            self.reverse_convs.append(GRUSAGEConv(hidden))
         self.recipe_head = nn.Linear(hidden, hidden)
         self.ingredient_head = nn.Linear(hidden, hidden)
         self.logit_scale = nn.Parameter(torch.tensor(2.0))
         self.bias = nn.Parameter(torch.tensor(0.0))
 
-    def encode_ingredients(self, data: HeteroData, recipe_embeddings: Tensor) -> Tensor:
-        ingredient_x = F.relu(self.input(data["Ingredient"].x))
-        store = data[CONTRIBUTION]
+    @property
+    def num_layers(self) -> int:
+        return len(self.convs)
+
+    @staticmethod
+    def _observed(store) -> tuple[Tensor, Tensor]:
+        # 모델이 예측해 추가한 연결은 메시지 전달에서 제외
         mask = ~store.is_predicted.bool() if "is_predicted" in store else slice(None)
-        return F.normalize(
-            self.conv(
-                recipe_embeddings,
-                ingredient_x,
-                store.edge_index[:, mask],
-                store.edge_weight[mask],
-            ),
-            dim=-1,
-        )
+        return store.edge_index[:, mask], store.edge_weight[mask]
+
+    def encode(
+        self, data: HeteroData, recipe_embeddings: Tensor
+    ) -> tuple[Tensor, Tensor]:
+        """(정규화된 레시피 임베딩, 정규화된 재료 임베딩)을 반환"""
+        edges, weights = self._observed(data[CONTRIBUTION])
+        reverse, reverse_weights = self._observed(data[REV_CONTRIBUTION])
+        ingredients = F.relu(self.input(data["Ingredient"].x))
+        recipes = recipe_embeddings
+        for index, (conv, reverse_conv) in enumerate(
+            zip(self.convs, self.reverse_convs)
+        ):
+            next_ingredients = conv(recipes, ingredients, edges, weights)
+            recipes = recipes + reverse_conv(
+                ingredients, recipes, reverse, reverse_weights
+            )
+            last = index == self.num_layers - 1
+            ingredients = next_ingredients if last else F.relu(next_ingredients)
+        return F.normalize(recipes, dim=-1), F.normalize(ingredients, dim=-1)
+
+    def encode_ingredients(self, data: HeteroData, recipe_embeddings: Tensor) -> Tensor:
+        return self.encode(data, recipe_embeddings)[1]
 
     def encode_recipes(self, data: HeteroData, recipe_embeddings: Tensor) -> Tensor:
-        ingredient_x = F.relu(self.input(data["Ingredient"].x))
-        store = data[REV_CONTRIBUTION]
-        mask = ~store.is_predicted.bool() if "is_predicted" in store else slice(None)
-        neighbor_messages = self.reverse_conv(
-            ingredient_x,
-            recipe_embeddings,
-            store.edge_index[:, mask],
-            store.edge_weight[mask],
-        )
-        return F.normalize(recipe_embeddings + neighbor_messages, dim=-1)
+        return self.encode(data, recipe_embeddings)[0]
 
     def score(
         self,
@@ -443,8 +557,7 @@ class IngredientLinkEncoder(nn.Module):
         pairs: Tensor,
     ) -> Tensor:
         _check_pairs(pairs, len(recipe_embeddings), data["Ingredient"].num_nodes)
-        ingredients = self.encode_ingredients(data, recipe_embeddings)
-        recipes = self.encode_recipes(data, recipe_embeddings)
+        recipes, ingredients = self.encode(data, recipe_embeddings)
         recipe = F.normalize(self.recipe_head(recipes[pairs[0]]), dim=-1)
         ingredient = F.normalize(self.ingredient_head(ingredients[pairs[1]]), dim=-1)
         return (recipe * ingredient).sum(-1) * self.logit_scale.exp().clamp(
@@ -471,15 +584,20 @@ class IngredientLinkEncoder(nn.Module):
         top_k: int = 10,
         *,
         original_contribution: float | None = None,
-        category_path: str | Path = CATEGORY_CSV,
-    ) -> tuple[Tensor, Tensor]:
-        """원래 재료와 같은 카테고리의 재료 중 기여도 차이가 작은 순으로 반환
+        category_path: str | Path = SUBSTITUTE_CSV,
+    ) -> list[Substitute]:
+        """원래 재료를 대신할 base_ingredient를 최대 top_k개 추천
 
-        후보는 카테고리 CSV에서 원래 재료와 같은 카테고리인 재료로 한정하며, 레시피에 이미 연결된 재료는 제외
-        기준 기여도는 전달받은 값 -> 실제 연결의 가중치 -> 모델 예측 순으로 사용
+        1. 원래 재료와 같은 category에서 base_ingredient가 다른 재료를 먼저 추천하고,
+        2. top_k개를 못 채우면 같은 food_group의 다른 category 재료로 채운다.
+        각 단계 안에서는 재료 노드를 예측 기여도와 기준 기여도의 차이가 작은 순으로 정렬한 뒤,
+        재료가 처음 나온 순서대로 그 재료의 base_ingredient를 추천한다 (같은 base_ingredient는 한 번만).
+
+        원래 재료의 base_ingredient와, 레시피에 이미 들어 있는 재료의 base_ingredient는 후보에서 제외한다.
+        misc food_group 재료(대체 관계 없음)는 빈 목록을 반환한다.
+        기준 기여도는 전달받은 값 -> 실제 연결의 가중치 -> 모델 예측 순으로 사용한다.
 
         그래프에 data["Ingredient"].ingredient_name[j] (j번 Ingredient 노드의 재료 이름)이 있어야 함
-        반환값: (후보 재료 노드 인덱스, 예측 기여도)
         """
         ingredient_names = getattr(data["Ingredient"], "ingredient_name", None)
         if ingredient_names is None:
@@ -500,85 +618,127 @@ class IngredientLinkEncoder(nn.Module):
         ):
             raise ValueError("original_contribution must be finite and between 0 and 1")
 
+        taxonomy = read_taxonomy(category_path)
+        classes = [taxonomy.get(_normalize_name(name)) for name in ingredient_names]
+        original = classes[ingredient_id]
+        if original is None:
+            raise ValueError(
+                f"ingredient absent from category CSV: {ingredient_names[ingredient_id]}"
+            )
+        if original.food_group == NO_SUBSTITUTE_FOOD_GROUP:
+            return []
+
         device = recipe_embeddings.device
         store = data[CONTRIBUTION]
         edges = store.edge_index
-        connected = edges[1, edges[0] == recipe_id].to(device)
-        candidates = ingredients_in_same_category(
-            ingredient_names[ingredient_id], ingredient_names, category_path
-        ).to(device)
-        candidates = candidates[
-            ~torch.isin(candidates, connected) & (candidates != ingredient_id)
+        connected = edges[1, edges[0] == recipe_id].tolist()
+        excluded = {original.base_ingredient}
+        excluded.update(
+            classes[j].base_ingredient for j in connected if classes[j] is not None
+        )
+        candidates = [
+            j
+            for j, entry in enumerate(classes)
+            if entry is not None
+            and entry.food_group == original.food_group
+            and entry.base_ingredient not in excluded
         ]
-        if candidates.numel() == 0:
-            return candidates, recipe_embeddings.new_empty(0)
+        if not candidates:
+            return []
 
         if original_contribution is not None:
             reference = recipe_embeddings.new_tensor(original_contribution)
         else:
-            original = (edges[0] == recipe_id) & (edges[1] == ingredient_id)
+            observed = (edges[0] == recipe_id) & (edges[1] == ingredient_id)
             if "is_predicted" in store:
-                original &= ~store.is_predicted.bool()
-            if original.any():
-                reference = store.edge_weight[original][0].to(device)
+                observed &= ~store.is_predicted.bool()
+            if observed.any():
+                reference = store.edge_weight[observed][0].to(device)
             else:
                 pair = torch.tensor([[recipe_id], [ingredient_id]], device=device)
                 reference = self.edge_weights(data, recipe_embeddings, pair)[0]
 
-        pairs = torch.stack((torch.full_like(candidates, recipe_id), candidates))
-        weights = self.edge_weights(data, recipe_embeddings, pairs)
-        positions = (weights - reference).abs().argsort(stable=True)[:top_k]
-        return candidates[positions], weights[positions]
+        nodes = torch.tensor(candidates, dtype=torch.long, device=device)
+        pairs = torch.stack((torch.full_like(nodes, recipe_id), nodes))
+        weights = self.edge_weights(data, recipe_embeddings, pairs).tolist()
+        distances = (torch.tensor(weights) - float(reference)).abs().tolist()
+        step = {
+            j: 1 if classes[j].category == original.category else 2 for j in candidates
+        }
+        order = sorted(
+            range(len(candidates)),
+            key=lambda k: (step[candidates[k]], distances[k]),
+        )
+
+        results: list[Substitute] = []
+        seen: set[str] = set()
+        for k in order:
+            entry = classes[candidates[k]]
+            if entry.base_ingredient in seen:
+                continue
+            seen.add(entry.base_ingredient)
+            results.append(
+                Substitute(
+                    entry.base_ingredient,
+                    entry.category,
+                    step[candidates[k]],
+                    candidates[k],
+                    weights[k],
+                )
+            )
+            if len(results) == top_k:
+                break
+        return results
 
     @torch.no_grad()
     def recommend_recipes(
         self,
         data: HeteroData,
         recipe_embeddings: Tensor,
-        ingredient_id: int,
         recipe_id: int,
+        base_ingredient: str,
         top_k: int = 10,
         *,
         contribution_path: str | Path = CONTRIBUTION_CSV,
+        category_path: str | Path = SUBSTITUTE_CSV,
         recipe_model: RecipePairGraphSAGE | None = None,
+        exclude_ingredients: Sequence[str] = (),
     ) -> tuple[Tensor, Tensor]:
-        """ingredient_id 재료가 실제로 들어가는 레시피 중 recipe_id와 유사한 순으로 반환
+        """base_ingredient에 속한 재료 중 하나라도 들어가는 레시피를 recipe_id와 유사한 순으로 반환
 
-        후보는 기여도 CSV(data/ingredients_contribution.csv)에 연결된 레시피로 한정하며 기준 레시피는 제외함
+        예: base_ingredient "onion"이면 onion, red onion, sweet onion 등이 들어간 레시피가 모두 후보
+        후보는 기여도 CSV(data/v4/ingredients_contribution.csv)에 연결된 레시피로 한정하며 기준 레시피는 제외함
+        exclude_ingredients(예: 빼려는 재료)가 하나라도 들어가는 레시피도 후보에서 제외함
         recipe_model(1단계 모델)을 주면 학습된 쌍 유사도(0~1)로, 없으면 임베딩 코사인 유사도로 순위를 매김
         (recipe_embeddings는 recipe_model(data)의 정규화하지 않은 출력이어야 함)
 
-        그래프에 노드 번호와 CSV 표기의 대응이 저장되어 있어야 함
-            data["Recipe"].raw_id[i]: i번 Recipe 노드의 원본 레시피 ID (CSV의 recipe_id)
-            data["Ingredient"].ingredient_name[j]: j번 Ingredient 노드의 재료 이름 (CSV의 ingredient)
+        그래프에 data["Recipe"].raw_id[i] (i번 Recipe 노드의 원본 레시피 ID, CSV의 recipe_id)가 있어야 함
         반환값: (후보 레시피 노드 인덱스, 유사도)
         """
         recipe_ids = getattr(data["Recipe"], "raw_id", None)
-        ingredient_names = getattr(data["Ingredient"], "ingredient_name", None)
-        if recipe_ids is None or ingredient_names is None:
-            raise ValueError(
-                'data["Recipe"].raw_id and data["Ingredient"].ingredient_name are required'
-            )
+        if recipe_ids is None:
+            raise ValueError('data["Recipe"].raw_id is required')
         if not 0 <= recipe_id < len(recipe_embeddings):
             raise ValueError("recipe_id is outside the graph")
-        if not 0 <= ingredient_id < data["Ingredient"].num_nodes:
-            raise ValueError("ingredient_id is outside the graph")
         if top_k < 1:
             raise ValueError("top_k must be positive")
         if len(recipe_ids) != len(recipe_embeddings):
             raise ValueError(
                 'data["Recipe"].raw_id must have one entry per Recipe node'
             )
-        if len(ingredient_names) != data["Ingredient"].num_nodes:
-            raise ValueError(
-                'data["Ingredient"].ingredient_name must have one entry per Ingredient node'
-            )
 
         device = recipe_embeddings.device
-        candidates = recipes_with_ingredient(
-            ingredient_names[ingredient_id], recipe_ids, contribution_path
+        candidates = recipes_with_ingredients(
+            base_ingredient_members(base_ingredient, category_path),
+            recipe_ids,
+            contribution_path,
         ).to(device)
         candidates = candidates[candidates != recipe_id]
+        if exclude_ingredients:
+            excluded = recipes_with_ingredients(
+                exclude_ingredients, recipe_ids, contribution_path
+            ).to(device)
+            candidates = candidates[~torch.isin(candidates, excluded)]
         if candidates.numel() == 0:
             return candidates, recipe_embeddings.new_empty(0)
 

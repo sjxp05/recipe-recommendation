@@ -4,13 +4,15 @@
 
 1. 레시피 ID 입력
 2. 해당 레시피의 재료(기여도 CSV) 중 제외할 재료 선택
-3. 같은 카테고리에서 기여도가 비슷한 대체 재료 후보 중 하나 선택
-4. 대체 재료가 들어가면서 원래 레시피와 유사한 레시피 목록 출력
+3. 대체 재료(base_ingredient) 후보 중 하나 선택 (같은 category 먼저, 모자라면 같은 food_group, 기여도가 비슷한 순)
+4. 고른 base_ingredient의 재료(예: onion, red onion, sweet onion)가 들어가고 제외한 재료와 같은 base_ingredient의
+   재료는 들어가지 않으면서 원래 레시피와 유사한 레시피 목록 출력
 """
 
 from __future__ import annotations
 
 import argparse
+import ast
 import csv
 import io
 import sys
@@ -25,9 +27,15 @@ from torch_geometric.data import HeteroData
 from src.engine import (
     CONTRIBUTION_CSV,
     DEVICE,
+    SUBSTITUTE_CSV,
     IngredientLinkEncoder,
     RecipePairGraphSAGE,
+    Substitute,
+    _normalize_name,
+    base_ingredient_members,
+    load_ingredient_model,
     load_recipe_model,
+    read_taxonomy,
 )
 from training.data import (
     STAGE1_CHECKPOINT,
@@ -39,7 +47,7 @@ from training.data import (
     set_contributions,
 )
 
-RECIPES_CSV = Path("data/stage1/v3/recipes_masked_v3.csv")
+RECIPES_CSV = Path("data/v4/recipes_raw_v4.csv")
 
 
 class Quit(Exception):
@@ -58,19 +66,29 @@ class App:
         str, list[tuple[str, float]]
     ]  # 원본 레시피 ID -> [(재료, 기여도)]
     recipe_names: dict[str, str]
+    recipe_steps: dict[str, list[str]]  # 원본 레시피 ID -> 조리 단계 목록
     contribution_path: Path
+    taxonomy_path: Path  # 대체 재료 분류 CSV (food_group, category, base_ingredient, ingredient)
     top_k: int
 
     def recipe_label(self, raw_id: str) -> str:
         return f"[{raw_id}] {self.recipe_names.get(raw_id, '(이름 없음)')}"
 
 
-def _read_recipe_names(path: Path) -> dict[str, str]:
+def _read_recipes(path: Path) -> tuple[dict[str, str], dict[str, list[str]]]:
+    """레시피 CSV를 ({원본 레시피 ID: 이름}, {원본 레시피 ID: 조리 단계 목록})으로 읽음"""
     csv.field_size_limit(10**9)  # steps 컬럼이 기본 한도보다 길 수 있음
+    names: dict[str, str] = {}
+    steps: dict[str, list[str]] = {}
     with path.open(encoding="utf-8-sig", newline="") as handle:
-        return {
-            row["id"].strip(): row["name"].strip() for row in csv.DictReader(handle)
-        }
+        for row in csv.DictReader(handle):
+            recipe_id = row["id"].strip()
+            names[recipe_id] = row["name"].strip()
+            # steps 컬럼은 "['단계 1', '단계 2']" 형태의 파이썬 리스트 문자열
+            steps[recipe_id] = [
+                str(step).strip() for step in ast.literal_eval(row["steps"])
+            ]
+    return names, steps
 
 
 def load_app(args: argparse.Namespace) -> App:
@@ -81,6 +99,7 @@ def load_app(args: argparse.Namespace) -> App:
         args.stage2_checkpoint: "python -m training.stage2 train",
         args.recipes: None,
         args.contributions: None,
+        args.taxonomy: None,
     }
     missing = [
         (path, command) for path, command in required.items() if not path.exists()
@@ -114,9 +133,10 @@ def load_app(args: argparse.Namespace) -> App:
         raise SystemExit(
             "1단계와 2단계 체크포인트의 hidden 크기가 다릅니다 (2단계를 다시 학습하세요)"
         )
-    model = IngredientLinkEncoder(stage2["ingredient_features"], stage2["hidden"]).to(DEVICE)
-    model.load_state_dict(stage2["model"])
-    model.eval()
+    try:
+        model = load_ingredient_model(stage2).to(DEVICE).eval()
+    except ValueError as error:
+        raise SystemExit(f"2단계 체크포인트를 쓸 수 없습니다: {error}")
     with torch.no_grad():
         recipe_embeddings = recipe_model(data)
 
@@ -125,6 +145,7 @@ def load_app(args: argparse.Namespace) -> App:
         contributions[recipe_id].append((name, weight))
     for rows in contributions.values():
         rows.sort(key=lambda row: -row[1])
+    recipe_names, recipe_steps = _read_recipes(args.recipes)
 
     return App(
         data=data,
@@ -136,8 +157,10 @@ def load_app(args: argparse.Namespace) -> App:
             name: i for i, name in enumerate(data["Ingredient"].ingredient_name)
         },
         contributions=dict(contributions),
-        recipe_names=_read_recipe_names(args.recipes),
+        recipe_names=recipe_names,
+        recipe_steps=recipe_steps,
         contribution_path=args.contributions,
+        taxonomy_path=args.taxonomy,
         top_k=args.top_k,
     )
 
@@ -167,30 +190,34 @@ def _choose(prompt: str, names: list[str]) -> str | None:
 
 def find_substitutes(
     app: App, recipe_id: str, ingredient: str, contribution: float
-) -> list[tuple[str, float]]:
-    """제외할 재료와 같은 카테고리에서 기여도가 비슷한 재료 [(이름, 예측 기여도)]"""
-    ids, weights = app.model.recommend_substitutes(
+) -> list[Substitute]:
+    """제외할 재료 대신 쓸 base_ingredient (같은 category 먼저, 모자라면 같은 food_group)"""
+    return app.model.recommend_substitutes(
         app.data,
         app.recipe_embeddings,
         recipe_id=app.recipe_index[recipe_id],
         ingredient_id=app.ingredient_index[ingredient],
         top_k=app.top_k,
         original_contribution=contribution,
+        category_path=app.taxonomy_path,
     )
-    names = app.data["Ingredient"].ingredient_name
-    return [(names[i], weight) for i, weight in zip(ids.tolist(), weights.tolist())]
 
 
-def find_recipes(app: App, recipe_id: str, ingredient: str) -> list[tuple[str, float]]:
-    """ingredient가 들어가는 레시피 중 recipe_id와 유사한 순 [(원본 레시피 ID, 유사도)]"""
+def find_recipes(
+    app: App, recipe_id: str, base_ingredient: str, removed_base: str
+) -> list[tuple[str, float]]:
+    """base_ingredient의 재료가 들어가고 removed_base의 재료(빼려는 재료와 같은 base_ingredient)는
+    하나도 들어가지 않는 레시피 중 recipe_id와 유사한 순 [(원본 레시피 ID, 유사도)]"""
     ids, similarities = app.model.recommend_recipes(
         app.data,
         app.recipe_embeddings,
-        ingredient_id=app.ingredient_index[ingredient],
         recipe_id=app.recipe_index[recipe_id],
+        base_ingredient=base_ingredient,
         top_k=app.top_k,
         contribution_path=app.contribution_path,
+        category_path=app.taxonomy_path,
         recipe_model=app.recipe_model,
+        exclude_ingredients=base_ingredient_members(removed_base, app.taxonomy_path),
     )
     raw_ids = app.data["Recipe"].raw_id
     return [
@@ -228,52 +255,93 @@ def run_once(app: App) -> None:
                 app, recipe_id, removed, dict(ingredients)[removed]
             )
         except ValueError:
-            # 카테고리 CSV에 없는 재료 (예: salt and pepper, 비식재료)
+            # 분류 CSV에 없는 재료
             print(
-                f"  '{removed}'은(는) 카테고리 정보가 없어 대체 재료를 찾을 수 없습니다."
+                f"  '{removed}'은(는) 분류 정보가 없어 대체 재료를 찾을 수 없습니다."
             )
             continue
         if not substitutes:
-            print(f"  '{removed}'과(와) 같은 카테고리의 대체 후보가 없습니다.")
+            print(f"  '{removed}'을(를) 대신할 대체 후보가 없습니다.")
             continue
         break
 
-    # 3. 대체 재료 선택
+    # 3. 대체 재료(base_ingredient) 선택
+    original = read_taxonomy(app.taxonomy_path)[_normalize_name(removed)]
     print(
-        f"\n'{removed}' 대신 쓸 수 있는 재료 (기여도 {dict(ingredients)[removed]:.3f}와 가까운 순)"
+        f"\n'{removed}' 대신 쓸 수 있는 재료 (category {original.category}, "
+        f"기여도 {dict(ingredients)[removed]:.3f}와 가까운 순)"
     )
-    for number, (name, weight) in enumerate(substitutes, 1):
-        print(f"  {number:2}. {name}  (예측 기여도 {weight:.3f})")
+    for number, item in enumerate(substitutes, 1):
+        scope = "같은 category" if item.step == 1 else f"같은 food_group · {item.category}"
+        print(
+            f"  {number:2}. {item.base_ingredient}  [{scope}] "
+            f"예: {_member_examples(app, item.base_ingredient)}"
+            f"  (예측 기여도 {item.weight:.3f})"
+        )
     substitute = _choose(
-        "대체 재료의 번호나 이름 (처음으로: Enter): ", [n for n, _ in substitutes]
+        "대체 재료의 번호나 이름 (처음으로: Enter): ",
+        [item.base_ingredient for item in substitutes],
     )
     if substitute is None:
         return
 
-    # 4. 대체 재료가 들어가는 유사 레시피
-    recipes = find_recipes(app, recipe_id, substitute)
+    # 4. 고른 base_ingredient의 재료가 들어가는 유사 레시피
+    recipes = find_recipes(app, recipe_id, substitute, original.base_ingredient)
+    removed_label = f"'{original.base_ingredient}' 계열 재료('{removed}' 포함)"
     if not recipes:
-        print(f"\n'{substitute}'이(가) 들어가는 다른 레시피가 없습니다.")
+        print(
+            f"\n'{substitute}' 재료가 들어가고 {removed_label}는 들어가지 않는 "
+            "다른 레시피가 없습니다."
+        )
         return
+    members = set(base_ingredient_members(substitute, app.taxonomy_path))
     print(
-        f"\n'{substitute}'이(가) 들어가고 {app.recipe_label(recipe_id)} 와 유사한 레시피"
+        f"\n'{substitute}' 재료가 들어가고 {removed_label}는 들어가지 않으면서 "
+        f"{app.recipe_label(recipe_id)} 와 유사한 레시피"
     )
     for number, (raw_id, score) in enumerate(recipes, 1):
-        print(f"  {number:2}. {app.recipe_label(raw_id)}  (유사도 {score:.3f})")
+        used = [
+            name for name, _ in app.contributions.get(raw_id, []) if name in members
+        ]
+        print(
+            f"  {number:2}. {app.recipe_label(raw_id)}  (유사도 {score:.3f}, "
+            f"{', '.join(used)})"
+        )
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+def _member_examples(app: App, base_ingredient: str, limit: int = 3) -> str:
+    names = base_ingredient_members(base_ingredient, app.taxonomy_path)
+    extra = f" 외 {len(names) - limit}개" if len(names) > limit else ""
+    return ", ".join(names[:limit]) + extra
+
+
+def _positive_int(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("1 이상이어야 합니다")
+    return value
+
+
+def build_parser(description: str | None = None) -> argparse.ArgumentParser:
+    """모델·데이터 경로와 후보 개수 인자 (웹 서버 ui/server.py도 같은 인자를 씀)"""
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--stage1-data", type=Path, default=STAGE1_EMBEDDINGS)
     parser.add_argument("--data", type=Path, default=STAGE2_EMBEDDINGS)
     parser.add_argument("--stage1-checkpoint", type=Path, default=STAGE1_CHECKPOINT)
     parser.add_argument("--stage2-checkpoint", type=Path, default=STAGE2_CHECKPOINT)
     parser.add_argument("--recipes", type=Path, default=RECIPES_CSV)
     parser.add_argument("--contributions", type=Path, default=CONTRIBUTION_CSV)
-    parser.add_argument("--top-k", type=int, default=10, help="후보로 보여줄 개수")
-    args = parser.parse_args()
-    if args.top_k < 1:
-        parser.error("--top-k는 1 이상이어야 합니다")
+    parser.add_argument(
+        "--taxonomy", type=Path, default=SUBSTITUTE_CSV, help="대체 재료 분류 CSV"
+    )
+    parser.add_argument(
+        "--top-k", type=_positive_int, default=10, help="후보로 보여줄 개수"
+    )
+    return parser
+
+
+def main() -> None:
+    args = build_parser(__doc__.splitlines()[0]).parse_args()
     if not sys.stdin.isatty() and isinstance(sys.stdin, io.TextIOWrapper):
         # PowerShell 파이프 등으로 들어온 입력 앞의 BOM 제거
         sys.stdin.reconfigure(encoding="utf-8-sig")

@@ -9,7 +9,7 @@
 
 실행 예:
     python -m training.stage1 select --source ../RAW_recipes_normalized.csv
-    python -m training.stage1 prepare --recipes data/recipes_raw_v3.csv --output tmp/stage1_raw_gte.pt
+    python -m training.stage1 prepare --recipes data/v4/recipes_raw_v4.csv --output tmp/stage1_raw_gte.pt
     python -m training.stage1 train --data tmp/stage1_raw_gte.pt --out tmp/stage1
 """
 
@@ -28,8 +28,8 @@ from torch.nn import functional as F
 
 from src.engine import CONTRIBUTION_CSV, RecipePairGraphSAGE, sha256
 
-SELECTED_RECIPES = Path("data/recipes_raw_v3.csv")
-PAIRS_CSV = Path("data/labeled_pairs_masked_v3.csv")
+SELECTED_RECIPES = Path("data/v4/recipes_raw_v4.csv")
+PAIRS_CSV = Path("data/v4/labeled_pairs_masked_v4.csv")
 OUTPUT = Path("tmp/stage1_raw_gte.pt")
 COLUMNS = ("id", "name", "steps", "ingredients")
 THRESHOLDS = (0.2, 0.4, 0.6, 0.8)  # 0~1 유사도에서 0/1/2/3/4점을 나누는 경계
@@ -196,59 +196,85 @@ def split_pairs(
     return splits
 
 
+def _pair_keys(path: Path) -> set[tuple[str, str, int]]:
+    # 정답 쌍 CSV를 (작은 ID, 큰 ID, 점수) 집합으로 (기준 pt 분할과 비교용)
+    with path.open(encoding="utf-8-sig", newline="") as handle:
+        return {
+            (*sorted((row["a_id"].strip(), row["b_id"].strip())), int(row["similarity"]))
+            for row in csv.DictReader(handle)
+        }
+
+
+def _split_keys(
+    splits: dict[str, list], recipe_ids: list[str]
+) -> set[tuple[str, str, int]]:
+    return {
+        (*sorted((recipe_ids[int(a)], recipe_ids[int(b)])), int(score))
+        for split in splits.values()
+        for a, b, score in split
+    }
+
+
 def prepare(args: argparse.Namespace) -> None:
-    # 기준 pt(--reference)가 있으면 그 레시피 순서와 train/val/test 분할을 그대로 쓰고 특징만 GTE로 새로 인코딩
-    # 없으면 --recipes의 모든 레시피 순서 + --pairs 새 분할로 처음부터 만듦
-    from src.engine import GTETextEncoder
-
-    csv.field_size_limit(10**9)  # steps 컬럼이 기본 한도보다 길 수 있음
-    with args.recipes.open(encoding="utf-8-sig", newline="") as handle:
-        rows: dict[str, dict[str, str]] = {}
-        for row in csv.DictReader(handle):
-            rows.setdefault(row["id"].strip(), row)  # 같은 ID가 여러 번이면 첫 행 사용
-
-    reference = None
+    # 기준 pt(--reference)가 있으면 레시피 순서·특징(임베딩)을 그대로 쓰고 GTE 인코딩은 건너뜀.
+    # 분할만 --pairs로 정함: 쌍·점수가 기준 분할과 같으면 기준 분할 유지, 다르면 --pairs를 새로 분할.
+    # 기준 pt가 없으면 --recipes의 모든 레시피를 GTE로 인코딩 + --pairs 새 분할
     if args.reference.exists():
         reference = torch.load(args.reference, map_location="cpu", weights_only=True)
         recipe_ids = [str(value) for value in reference["recipe_ids"]]
-        missing = [rid for rid in recipe_ids if rid not in rows]
-        if missing:
+        id_to_index = {rid: index for index, rid in enumerate(recipe_ids)}
+        csv_pairs = _pair_keys(args.pairs)
+        absent = sorted({rid for a, b, _ in csv_pairs for rid in (a, b)} - set(id_to_index))
+        if absent:
             raise ValueError(
-                f"recipes absent from {args.recipes}: {', '.join(missing[:10])}"
+                f"{len(absent)} recipe(s) in {args.pairs} absent from {args.reference}: "
+                f"{', '.join(absent[:10])} (기준 pt 없이 실행하면 --recipes로 새로 인코딩)"
             )
-        splits, seed = reference["splits"], reference.get("seed", 42)
-        print(f"using reference {args.reference} (recipe order and splits kept)")
+        if csv_pairs == _split_keys(reference["splits"], recipe_ids):
+            splits, seed = reference["splits"], reference.get("seed", 42)
+            print(f"using reference {args.reference} (recipe features and splits kept)")
+        else:
+            splits, seed = split_pairs(args.pairs, id_to_index, args.seed), args.seed
+            print(
+                f"using reference {args.reference} recipe features; {args.pairs} differs "
+                f"({len(csv_pairs)} vs {sum(map(len, reference['splits'].values()))} pairs): "
+                f"re-splitting (seed={seed})"
+            )
+        artifact = {**reference, "recipe_ids": recipe_ids, "splits": splits, "seed": seed}
     else:
+        from src.engine import GTETextEncoder
+
+        csv.field_size_limit(10**9)  # steps 컬럼이 기본 한도보다 길 수 있음
+        with args.recipes.open(encoding="utf-8-sig", newline="") as handle:
+            rows: dict[str, dict[str, str]] = {}
+            for row in csv.DictReader(handle):
+                rows.setdefault(row["id"].strip(), row)  # 같은 ID가 여러 번이면 첫 행 사용
         recipe_ids = list(rows)
         id_to_index = {rid: index for index, rid in enumerate(recipe_ids)}
         splits, seed = split_pairs(args.pairs, id_to_index, args.seed), args.seed
         print(
             f"{args.reference} not found: splitting pairs from {args.pairs} (seed={seed})"
         )
-
-    encoder = GTETextEncoder()
-    texts = [recipe_text(rows[rid]) for rid in recipe_ids]
-    features = encoder.encode_texts(
-        texts, batch_size=args.batch_size, show_progress_bar=True
-    ).cpu()
-    artifact = {
-        "recipe_ids": recipe_ids,
-        "recipe_features": features,
-        "splits": splits,
-        "seed": seed,
-        "encoder": encoder.MODEL_NAME,
-        "view": "raw",
-        "encoding_strategy": "ordered_token_windows_v1",
-        "source_recipes": str(args.recipes),
-    }
+        encoder = GTETextEncoder()
+        texts = [recipe_text(rows[rid]) for rid in recipe_ids]
+        features = encoder.encode_texts(
+            texts, batch_size=args.batch_size, show_progress_bar=True
+        ).cpu()
+        artifact = {
+            "recipe_ids": recipe_ids,
+            "recipe_features": features,
+            "splits": splits,
+            "seed": seed,
+            "encoder": encoder.MODEL_NAME,
+            "view": "raw",
+            "encoding_strategy": "ordered_token_windows_v1",
+            "source_recipes": str(args.recipes),
+        }
     args.output.parent.mkdir(parents=True, exist_ok=True)
     torch.save(artifact, args.output)
-
     print(f"saved {len(recipe_ids)} recipes to {args.output}")
-    if reference is not None:
-        # 기준 데이터와 같은 텍스트·인코더라면 벡터가 거의 같아야 함 (둘 다 L2 정규화)
-        cosine = (features * reference["recipe_features"]).sum(1)
-        print(f"cosine vs reference min={cosine.min():.6f} mean={cosine.mean():.6f}")
+    for name, split in splits.items():
+        print(f"{name}: {len(split)} pairs")
 
 
 # ---------------- 학습 (train) ----------------
