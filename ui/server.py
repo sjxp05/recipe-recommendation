@@ -6,7 +6,7 @@
   - 모델·데이터 경로, --top-k 등 src/main.py와 같은 인자를 받음
 
 API (모두 GET, JSON 응답)
-  - /api/recipes                                         → 원본 레시피 목록
+  - /api/recipes                                         → 원본 레시피 목록 (CSV 순서 상위 100개)
   - /api/recipes/<id>                                    → 원본 레시피 상세
   - /api/substitutes?recipe_id=<id>&ingredient_name=<뺄 재료>
                                                          → 대체 재료 후보
@@ -30,6 +30,9 @@ from src.engine import _normalize_name, base_ingredient_members, read_taxonomy
 from src.main import App, build_parser, find_recipes, find_substitutes, load_app
 
 ROOT = Path(__file__).parent
+
+# 원본 레시피 목록에 보여줄 레시피 수
+RECIPE_LIST_LIMIT = 100
 
 # 요청은 스레드마다 처리되므로 모델 호출은 한 번에 하나씩
 _model_lock = threading.Lock()
@@ -70,13 +73,14 @@ def _recipe_detail(app: App, recipe_id: str) -> dict:
     }
 
 
-def list_recipes(app: App) -> list[dict]:
-    """원본 레시피 목록 [{id, name}] (그래프와 기여도 데이터에 모두 있는 레시피만, 이름순)"""
-    ids = [rid for rid in app.contributions if rid in app.recipe_index]
-    return sorted(
-        ({"id": rid, "name": app.recipe_names.get(rid, "")} for rid in ids),
-        key=lambda item: item["name"],
-    )
+def list_recipes(app: App, limit: int = RECIPE_LIST_LIMIT) -> list[dict]:
+    """원본 레시피 목록 [{id, name}]
+
+      - 그래프와 기여도 데이터에 모두 있는 레시피 중 상위 limit개
+      - 순서: 레시피 CSV에 적힌 순서
+    """
+    ids = [rid for rid in app.recipe_names if rid in app.contributions and rid in app.recipe_index]
+    return [{"id": rid, "name": app.recipe_names[rid]} for rid in ids[:limit]]
 
 
 def get_substitutes(app: App, recipe_id: str, removed: str) -> list[dict]:
