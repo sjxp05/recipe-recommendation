@@ -26,7 +26,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from src.engine import _normalize_name, base_ingredient_members, read_taxonomy
+from src.engine import _normalize_name, read_categories
 from src.main import App, build_parser, find_recipes, find_substitutes, load_app
 
 ROOT = Path(__file__).parent
@@ -84,9 +84,10 @@ def list_recipes(app: App, limit: int = RECIPE_LIST_LIMIT) -> list[dict]:
 
 
 def get_substitutes(app: App, recipe_id: str, removed: str) -> list[dict]:
-    """뺄 재료(removed) 대신 쓸 base_ingredient 후보 [{ingredient_name, category, food_group}]
+    """뺄 재료(removed) 대신 쓸 재료 후보 [{ingredient_name, category_name}]
 
-    분류 정보가 없는 재료면 빈 목록 (화면에 "대체 후보가 없어요" 표시)
+      - 후보: removed와 같은 카테고리(category_name)의 재료 (기여도가 비슷한 순)
+      - 카테고리 정보가 없는 재료면 빈 목록 (화면에 "대체 후보가 없어요" 표시)
     """
     _recipe_detail(app, recipe_id)
     contribution = dict(app.contributions[recipe_id])[removed]  # 레시피에 없는 재료면 404
@@ -94,27 +95,22 @@ def get_substitutes(app: App, recipe_id: str, removed: str) -> list[dict]:
         substitutes = find_substitutes(app, recipe_id, removed, contribution)
     except ValueError:
         return []
-    # 후보는 모두 뺄 재료와 같은 food_group (같은 category 먼저, 모자라면 같은 food_group)
-    food_group = read_taxonomy(app.taxonomy_path)[_normalize_name(removed)].food_group
+    # 후보는 모두 뺄 재료와 같은 카테고리
+    category_name = read_categories(app.category_path)[_normalize_name(removed)]
     return [
-        {
-            "ingredient_name": item.base_ingredient,
-            "category": item.category,
-            "food_group": food_group,
-        }
-        for item in substitutes
+        {"ingredient_name": name, "category_name": category_name}
+        for name, _ in substitutes
     ]
 
 
 def get_substitute_recipes(
     app: App, recipe_id: str, substitute: str, removed: str
 ) -> list[dict]:
-    """substitute 계열 재료가 들어가고 removed 계열 재료는 없는 유사 레시피 [{id, name, similarity}]"""
+    """substitute 재료가 들어가고 removed 재료는 없는 유사 레시피 [{id, name, similarity}]"""
     _recipe_detail(app, recipe_id)
-    removed_base = read_taxonomy(app.taxonomy_path)[_normalize_name(removed)].base_ingredient
     return [
         {"id": rid, "name": app.recipe_names.get(rid, ""), "similarity": round(score, 3)}
-        for rid, score in find_recipes(app, recipe_id, substitute, removed_base)
+        for rid, score in find_recipes(app, recipe_id, substitute, removed)
     ]
 
 
@@ -122,12 +118,11 @@ def get_substitute_recipe(app: App, recipe_id: str, substitute: str | None) -> d
     """대체 레시피 상세 {id, name, ingredients, steps, similarity, matched}
 
       - similarity: None (화면이 목록의 유사도를 대신 표시)
-      - matched: ingredients 중 substitute 계열 재료 (화면에서 초록색으로 강조)
+      - matched: ingredients 중 substitute 재료 (화면에서 초록색으로 강조)
     """
     detail = _recipe_detail(app, recipe_id)
-    members = set(base_ingredient_members(substitute, app.taxonomy_path)) if substitute else set()
     detail["similarity"] = None
-    detail["matched"] = [name for name in detail["ingredients"] if name in members]
+    detail["matched"] = [name for name in detail["ingredients"] if name == substitute]
     return detail
 
 
@@ -167,7 +162,7 @@ class Handler(SimpleHTTPRequestHandler):
             body, status = {"error": str(e)}, e.status
         except KeyError as e:
             body, status = {"error": f"찾을 수 없습니다: {e}"}, 404
-        except ValueError as e:  # 분류 CSV에 없는 대체 재료 등
+        except ValueError as e:  # 그래프에 없는 재료 등
             body, status = {"error": f"잘못된 요청입니다: {e}"}, 400
         except Exception as e:  # 모델 쪽 오류
             traceback.print_exc()

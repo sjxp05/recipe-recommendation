@@ -25,7 +25,7 @@
     getRecipe: function (id) {
       return getJSON('/recipes/' + encodeURIComponent(id));
     },
-    /** 뺄 재료 선택 → [{ ingredient_name, category, food_group }] */
+    /** 뺄 재료 선택 → [{ ingredient_name, category_name }] */
     getSubstitutes: function (recipeId, ingredientName) {
       return getJSON('/substitutes', { recipe_id: recipeId, ingredient_name: ingredientName });
     },
@@ -50,7 +50,7 @@
     list: [],          // 슬롯 1 목록 [{id, name}]
     orig: null,        // 슬롯 1 상세
     target: null,      // 뺄 재료
-    subs: [],          // 슬롯 2 [{ingredient_name, category, food_group}]
+    subs: [],          // 슬롯 2 [{ingredient_name, category_name}]
     sub: null,         // 고른 대체 재료 이름
     results: [],       // 슬롯 3 목록 [{id, name, similarity}]
     detail: null       // 슬롯 3 상세
@@ -127,7 +127,7 @@
     }
     html += '<p class="caption" style="margin:10px 0 14px">대체 재료 후보 ' + state.subs.length + '개</p>';
     html += '<div class="sub-list">' + state.subs.map(function (c, i) {
-      const info = [c.category, c.food_group].filter(Boolean).join(' · ');
+      const info = c.category_name || '';
       return '<button type="button" class="sub-btn" data-action="pick-sub" data-i="' + i + '" aria-pressed="' + (c.ingredient_name === state.sub) + '">' +
         '<span class="sub-btn__text"><span class="sub-btn__name">' + esc(c.ingredient_name) + '</span>' +
         (info ? '<span class="sub-btn__info">' + esc(info) + '</span>' : '') + '</span></button>';

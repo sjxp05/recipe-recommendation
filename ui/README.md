@@ -35,7 +35,7 @@ python -m ui.server --top-k 5 --stage2-checkpoint <2단계 체크포인트>
 | ---------------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------- |
 | 원본 레시피 목록 | `/api/recipes`                                                                     | `[{id, name}]` (이름순)                               |
 | 원본 레시피 상세 | `/api/recipes/<id>`                                                                | `{id, name, ingredients, steps}`                      |
-| 뺄 재료 선택     | `/api/substitutes?recipe_id=&ingredient_name=<뺄 재료>`                            | `[{ingredient_name, category, food_group}]`           |
+| 뺄 재료 선택     | `/api/substitutes?recipe_id=&ingredient_name=<뺄 재료>`                            | `[{ingredient_name, category_name}]`                  |
 | 대체할 재료 선택 | `/api/substitute-recipes?recipe_id=&ingredient_name=<대체 재료>&removed=<뺄 재료>` | `[{id, name, similarity}]` (유사도 높은 순)           |
 | 대체 레시피 상세 | `/api/substitute-recipes/<id>?ingredient_name=<대체 재료>`                         | `{id, name, ingredients, steps, similarity, matched}` |
 
@@ -44,8 +44,8 @@ python -m ui.server --top-k 5 --stage2-checkpoint <2단계 체크포인트>
 - 레시피 목록: 그래프와 기여도 CSV에 모두 있는 레시피만
 - `ingredients`: 기여도 CSV의 재료 이름 (기여도 높은 순)
     - 모델이 쓰는 이름과 같으므로 뺄 재료를 고를 때 그대로 전송
-- 대체 재료 후보의 `ingredient_name`: `base_ingredient` (예: `cream` → cream, heavy cream, light cream…)
-- `matched`: `ingredients` 중 고른 대체 재료 계열에 속하는 재료 (화면에서 초록색으로 강조)
+- 대체 재료 후보: 뺄 재료와 `category_name`이 같은 재료 (응답의 `category_name`은 그 카테고리 이름, 화면에서 재료 이름 아래에 표시)
+- `matched`: `ingredients` 중 고른 대체 재료 (화면에서 초록색으로 강조)
 - 상세 응답의 `similarity`: 항상 `null` (화면은 목록의 유사도를 대신 표시)
 - 분류 정보가 없는 재료를 빼려고 하면 빈 목록 (화면에 "대체 후보가 없어요" 표시)
 

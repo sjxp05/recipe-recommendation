@@ -24,7 +24,7 @@
 4. 0~4점 변환: `floor(5 × 유사도)` (경계 0.2 / 0.4 / 0.6 / 0.8)
 
 - 레시피 임베딩은 L2 정규화하지 않으며, 쌍 유사도는 `score()`로 계산
-- 체크포인트는 `src.engine.load_recipe_model()`로 읽으며, 체크포인트에 기록된 1단계 데이터 pt의 해시가 실제 데이터 파일과 다르면 거부
+- 체크포인트는 `src.engine.load_recipe_model()`로 읽음. 1단계 데이터 pt 해시 검사는 꺼 둠 → 이전에 학습한 체크포인트를 재사용 가능
 
 #### 2단계
 
@@ -93,8 +93,7 @@ python -m unittest discover -s tests
 | 1단계 | `data/recipes_raw_v3.csv`           | 1단계·기여도 CSV에 필요한 원문 레시피 (`id`, `name`, `steps`, `ingredients`), `stage1 select` 결과 |
 | 1단계 | `data/labeled_pairs_masked_v3.csv`  | 레시피 쌍 유사도 정답 (`a_id`, `b_id`, `similarity` 0~4점)                                         |
 | 1단계 | `data/stage1_rebuild_raw_gte.pt`    | 레시피 ID 순서(`recipe_ids`), GTE 임베딩(2914 × 768), train/val/test 쌍 분할(2235/478/478)         |
-| 2단계 | `data/v4/node_categories.csv`     | 재료별 카테고리 (`ingredient`, `new_category_text` 등). 재료 특징 텍스트에 `new_category_text` 사용 |
-| 추천 | `data/v4/ingredients_category_v4_3.csv` | 대체 재료 분류 (`food_group`, `category`, `base_ingredient`, `ingredient`) |
+| 2단계·추천 | `data/v4/ingredients_category.csv` | 재료별 카테고리 (`ingredient`, `category_name`). 재료 특징 텍스트와 대체 재료 추천에 같은 `category_name` 사용 |
 | 2단계 | `data/ingredients_contribution.csv` | 레시피–재료 기여도 정답 (`ingredient`, `recipe_id`, `contribution` 0~1)                            |
 | 2단계 | `tmp/stage2_embeddings.pt`          | `stage2 prepare` 결과: 재료 이름 순서, 재료 GTE 임베딩, 기여도 train/test 분할                     |
 
@@ -102,7 +101,7 @@ python -m unittest discover -s tests
 
 - Recipe 노드: 1단계 pt의 `recipe_ids` 순서. `SIMILAR`는 1단계 학습 분할에서 1점 이상인 쌍을 `similarity / 4` 가중치로 양방향 연결
 - Ingredient 노드: 카테고리 CSV와 기여도 CSV에 등장하는 재료 이름의 합집합(소문자·앞뒤 공백 정규화, 알파벳순). 카테고리 CSV에 없는 재료(예: `salt and pepper`)는 카테고리 없이 노드로 포함
-- 재료 특징: `Ingredient: {이름}. Category: {카테고리}.` 텍스트의 GTE 임베딩 (카테고리는 `node_categories.csv`의 `new_category_text`, 예: `Ingredient: butter. Category: Dairy butter.` 카테고리가 없는 재료는 `Ingredient: {이름}.`만 사용)
+- 재료 특징: `Ingredient: {이름}. Category: {카테고리}.` 텍스트의 GTE 임베딩 (카테고리는 `ingredients_category.csv`의 `category_name`. 카테고리가 없는 재료는 `Ingredient: {이름}.`만 사용)
 - `CONTRIBUTION`: 기여도 CSV의 학습 분할(기본 85%)만 메시지 전달 그래프에 포함하고, 테스트 분할(15%)은 평가에만 사용
 - 1단계 데이터에 없는 레시피(평가 쌍에 등장하지 않는 레시피, 현재 `111303` 1개)의 기여도 행은 경고를 출력하고 건너뜀. 재료 임베딩에 없는 재료는 오류
 - 노드별 원본 표기는 `data["Recipe"].raw_id`, `data["Ingredient"].ingredient_name`에 저장
@@ -126,46 +125,43 @@ python -m unittest discover -s tests
 
         `[2, 후보 수]` 모양의 `torch.long` 텐서. 각 후보 연결의 예상 기여도(0~1)를 반환
 
-3. 대체 재료(base_ingredient)는 `recommend_substitutes()`, 고른 base_ingredient의 재료가 들어가는 유사 레시피는 `recommend_recipes()`로 찾는다. 두 함수 모두 그래프를 변경하지 않음
+3. 대체 재료는 `recommend_substitutes()`, 고른 대체 재료가 들어가는 유사 레시피는 `recommend_recipes()`로 찾는다. 두 함수 모두 그래프를 변경하지 않음
 
 - 예측한 연결 점수는 다음 계산의 이웃 집계에서 제외해 자기 자신을 강화하는 문제 방지
 
 - 학습, 추론 시 전체 그래프를 메모리에 올려 실행
 
-#### 기여도가 비슷한 대체 재료(base_ingredient) 찾기
+#### 같은 카테고리에서 기여도가 비슷한 대체 재료 찾기
 
-대체 재료 분류는 `data/v4/ingredients_category_v4_3.csv` (`food_group > category > base_ingredient > ingredient`). 같은 base_ingredient의 재료(onion, red onion, sweet onion…)는 이름만 다른 같은 재료로 보고, 추천은 base_ingredient 단위로 한다.
+카테고리는 `data/v4/ingredients_category.csv`의 `category_name` (2단계 재료 특징과 같은 카테고리)
 
-`recommend_substitutes()`: 원래 재료의 기여도 `cont_a`와 후보 재료의 예측 기여도 `cont_b` 사이의 `abs(cont_b - cont_a)`가 작은 순으로 재료를 정렬한 뒤, 재료가 처음 나온 순서대로 그 재료의 base_ingredient를 최대 `top_k`개 반환 (`list[Substitute]`)
-
-1. 원래 재료와 같은 `category`에서 base_ingredient가 다른 재료를 먼저 추천 (`step=1`)
-2. `top_k`개를 못 채우면 같은 `food_group`의 다른 category 재료로 채움 (`step=2`)
+`recommend_substitutes()`: 원래 재료와 `category_name`이 같은 재료를 후보로, 원래 재료의 기여도 `cont_a`와 후보 재료의 예측 기여도 `cont_b` 사이의 `abs(cont_b - cont_a)`가 작은 순으로 최대 `top_k`개를 `(ingredient_ids, weights)`로 반환
 
 ```python
-substitutes = ingredient_model.recommend_substitutes(
+ingredient_ids, weights = ingredient_model.recommend_substitutes(
     data, recipe_embeddings,
     recipe_id=0,
     ingredient_id=4,  # 대체할 원래 재료의 노드 ID
     top_k=10,
     # original_contribution=0.4,  # cont_a를 직접 알고 있다면 지정 가능
 )
-# Substitute(base_ingredient="onion", category="aromatic", step=1, ingredient_id=..., weight=0.42)
-#   ingredient_id, weight: 이 base_ingredient에서 cont_a와 가장 가까운 재료 노드와 그 예측 기여도
+# ingredient_ids: 후보 재료 노드 인덱스, weights: 원래 레시피에서의 예측 기여도
 ```
 
 - 기준 기여도: `original_contribution`을 우선 사용하고, 생략하면 원래 레시피–재료의 실제 연결 가중치 사용. 실제 연결이 없으면 해당 쌍의 기여도를 모델로 예측 (`is_predicted=True`인 연결은 기준값으로 사용하지 않음)
 
-- 원래 재료의 base_ingredient, 해당 레시피에 이미 들어 있는 재료의 base_ingredient, 분류 CSV에 없는 재료는 후보에서 제외. `misc` food_group 재료는 대체 관계가 없으므로 빈 목록 반환
+- 원래 재료, 해당 레시피에 이미 들어 있는 재료, 카테고리 CSV에 없거나 `category_name`이 빈 재료는 후보에서 제외. 같은 카테고리에 다른 재료가 없으면 빈 결과 반환
 
-- 분류를 재료 이름으로 찾으므로 그래프에 `data["Ingredient"].ingredient_name` 저장 필요. 원래 재료가 분류 CSV에 없으면 `ValueError` 발생. 다른 분류 파일은 `category_path`로 지정 가능
+- 카테고리를 재료 이름으로 찾으므로 그래프에 `data["Ingredient"].ingredient_name` 저장 필요. 원래 재료가 카테고리 CSV에 없으면 `ValueError` 발생. 다른 카테고리 파일은 `category_path`로 지정 가능
 
-#### 고른 base_ingredient의 재료가 들어가는 유사 레시피 찾기
+#### 대체 재료가 들어가는 유사 레시피 찾기
 
-`recommend_recipes()`: `data/ingredients_contribution.csv`에서 `base_ingredient`에 속한 재료 중 하나라도 실제로 들어가는 레시피를 모두 찾고 (예: base_ingredient `onion`이면 onion, red onion, sweet onion 등), 그중 `recipe_id`번 레시피와 유사도가 높은 순으로 최대 `top_k`개를 `(recipe_ids, similarities)`로 반환. 모델 예측 연결은 사용하지 않음
+`recommend_recipes()`: `data/v4/ingredients_contribution.csv`에서 `ingredient_id` 재료가 실제로 들어가는 레시피를 모두 찾고, 그중 `recipe_id`번 레시피와 유사도가 높은 순으로 최대 `top_k`개를 `(recipe_ids, similarities)`로 반환. 모델 예측 연결은 사용하지 않음
 
 - `recipe_model`(1단계 모델)을 넘기면 학습된 쌍 유사도(0~1, `RecipePairGraphSAGE.score`)로, 생략하면 1단계 임베딩의 코사인 유사도로 순위를 매김
+- `exclude_ingredients`(예: 빼려는 재료)가 하나라도 들어가는 레시피는 제외
 
-CSV는 원본 레시피 ID와 재료 이름으로 기록되어 있으므로 노드 번호와의 대응이 그래프에 저장되어 있어야 함 (`recommend_recipes()`는 `raw_id`, `recommend_substitutes()`는 `ingredient_name` 사용). `load_dataset()`으로 만든 그래프에는 자동으로 저장되며, 직접 그래프를 만들 때는 아래처럼 지정
+CSV는 원본 레시피 ID와 재료 이름으로 기록되어 있으므로 노드 번호와의 대응이 그래프에 저장되어 있어야 함 (`recommend_recipes()`는 `raw_id`와 `ingredient_name`, `recommend_substitutes()`는 `ingredient_name` 사용). `load_dataset()`으로 만든 그래프에는 자동으로 저장되며, 직접 그래프를 만들 때는 아래처럼 지정
 
 ```python
 data["Recipe"].raw_id = artifact["recipe_ids"]          # i번 Recipe 노드의 원본 레시피 ID
@@ -175,11 +171,12 @@ data["Ingredient"].ingredient_name = ingredient_names   # j번 Ingredient 노드
 ```python
 recipe_ids, similarities = ingredient_model.recommend_recipes(
     data, recipe_embeddings,
+    ingredient_id=5,             # recommend_substitutes()에서 고른 대체 재료의 노드 ID
     recipe_id=0,                 # 기준이 되는 원래 레시피의 노드 ID
-    base_ingredient="onion",     # recommend_substitutes()에서 고른 base_ingredient
     top_k=10,
     recipe_model=recipe_model,  # 1단계 쌍 유사도로 순위 (생략 시 코사인 유사도)
-    # contribution_path="data/ingredients_contribution.csv",
+    exclude_ingredients=["cream"],  # 빼려는 재료가 들어간 레시피는 제외
+    # contribution_path="data/v4/ingredients_contribution.csv",
 )
 ```
 
@@ -284,16 +281,16 @@ python -m src.main
 
 1. 레시피 ID 입력
 2. 기여도 CSV에 있는 해당 레시피의 재료(기여도 높은 순) 중 제외할 재료를 번호나 이름으로 선택
-3. 대체 재료(base_ingredient) 후보(`recommend_substitutes()`: 같은 category 먼저, 모자라면 같은 food_group) 중 하나 선택
-4. 고른 base_ingredient의 재료가 들어가면서 원래 레시피와 유사한 레시피 목록(`recommend_recipes()`, 1단계 쌍 유사도 순) 출력. 레시피마다 실제로 들어간 재료 이름을 함께 표시
+3. 제외할 재료와 같은 카테고리(`category_name`)에서 기여도가 비슷한 대체 재료 후보(`recommend_substitutes()`) 중 하나 선택
+4. 대체 재료가 들어가고 제외한 재료는 들어가지 않으면서 원래 레시피와 유사한 레시피 목록(`recommend_recipes()`, 1단계 쌍 유사도 순) 출력
 
 - 빈 입력(Enter)은 처음으로, `q`·`quit`·`exit`는 종료
 - 추천용 그래프에는 기여도 CSV의 train·test 연결을 모두 포함 (레시피에 이미 들어 있는 재료가 대체 후보로 나오지 않도록)
-- 분류 CSV(`--taxonomy`, 기본 `data/v4/ingredients_category_v4_3.csv`)에 없는 재료는 대체 재료를 찾을 수 없다는 안내를 출력
+- 카테고리 CSV(`--categories`, 기본 `data/v4/ingredients_category.csv`)에 없는 재료는 대체 재료를 찾을 수 없다는 안내를 출력
 - 필요한 임베딩·체크포인트가 없으면 생성 명령을 안내하고 종료
-- 1단계 체크포인트가 다른 1단계 데이터로 학습됐거나 1·2단계 hidden 크기가 다르면 안내 후 종료
+- 1·2단계 hidden 크기가 다르거나 그래프 없이 학습한 1단계 체크포인트면 안내 후 종료
 - 파이프(예: PowerShell)로 넣은 입력의 BOM은 자동으로 제거
-- 옵션: `--stage1-data`, `--data`, `--stage1-checkpoint`, `--stage2-checkpoint`, `--recipes`, `--contributions`, `--top-k`(기본 10)
+- 옵션: `--stage1-data`, `--data`, `--stage1-checkpoint`, `--stage2-checkpoint`, `--recipes`, `--contributions`, `--categories`, `--top-k`(기본 10)
 
 ---
 

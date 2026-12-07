@@ -28,11 +28,11 @@ class Stage2DataTests(unittest.TestCase):
         self.directory = Path(directory.name)
         self.categories = self._write(
             "category.csv",
-            "ingredient,original_category,new_category_text\n"
-            "milk,dairy,Dairy milk\n"
-            "Butter,dairy,Dairy butter\n"
-            "flour,grains_starches,Grain flour (cooking state unspecified)\n"
-            "carrot,vegetables,Vegetables\n",
+            "ingredient,category_name\n"
+            "milk,Dairy milk\n"
+            "Butter,Dairy butter\n"
+            "flour,Grain flour (cooking state unspecified)\n"
+            "carrot,Vegetables\n",
         )
         self.contributions = self._write(
             "contribution.csv",
@@ -79,7 +79,7 @@ class Stage2DataTests(unittest.TestCase):
         self.assertEqual(
             names, ["butter", "carrot", "flour", "milk", "salt and pepper"]
         )
-        # 카테고리는 new_category_text 컬럼
+        # 카테고리는 category_name 컬럼
         self.assertEqual(
             categories,
             [
@@ -95,10 +95,10 @@ class Stage2DataTests(unittest.TestCase):
 
     def test_empty_category_text_means_uncategorized(self):
         path = self._write(
-            "node_categories.csv",
-            "ingredient,original_category,new_category_ids,new_category_text,source\n"
-            "milk,dairy,C001,Dairy milk,exact\n"
-            "salt and pepper,salt,,,name_only\n",
+            "empty_category.csv",
+            "ingredient,category_name\n"
+            "milk,Dairy milk\n"
+            "salt and pepper,\n",
         )
         names, categories = read_ingredients(path, self.contributions)
         self.assertEqual(names, ["butter", "flour", "milk", "salt and pepper"])
@@ -107,7 +107,7 @@ class Stage2DataTests(unittest.TestCase):
     def test_conflicting_category_is_rejected(self):
         path = self._write(
             "bad.csv",
-            "ingredient,new_category_text\nmilk,Dairy milk\nMilk,Beverages\n",
+            "ingredient,category_name\nmilk,Dairy milk\nMilk,Beverages\n",
         )
         with self.assertRaisesRegex(ValueError, "two categories"):
             read_ingredients(path, self.contributions)

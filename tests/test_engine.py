@@ -1,4 +1,3 @@
-from collections import defaultdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -11,18 +10,15 @@ from src.engine import (
     CONTRIBUTION,
     REV_CONTRIBUTION,
     SIMILAR,
-    SUBSTITUTE_CSV,
     IngredientLinkEncoder,
     GRUSAGEConv,
     RecipePairGraphSAGE,
-    Substitute,
     WeightedSAGEConv,
     find_recipes_by_ingredient,
     load_ingredient_model,
     load_recipe_model,
-    read_taxonomy,
+    read_categories,
     sha256,
-    base_ingredient_members,
 )
 from training.data import build_graph
 from training.stage2 import train
@@ -42,28 +38,23 @@ TOY_TARGETS = {
     "test": [(2, 1, 0.85), (5, 3, 0.8), (2, 3, 0.0), (5, 1, 0.0), (2, 5, 0.35), (5, 4, 0.3)],
 }
 
-# 대체 재료 분류 CSV 행 (food_group, category, base_ingredient, ingredient)
-TOY_TAXONOMY = [
-    ("fat", "solid_fat", "butter", "butter"),
-    ("vegetable", "aromatic", "onion", "onion"),
-    ("vegetable", "aromatic", "onion", "red onion"),
-    ("vegetable", "aromatic", "onion", "sweet onion"),
-    ("vegetable", "aromatic", "garlic", "garlic"),
-    ("vegetable", "aromatic", "garlic powder", "garlic powder"),
-    ("vegetable", "aromatic", "ginger", "ginger"),
-    ("vegetable", "root_vegetable", "carrot", "carrot"),
-    ("vegetable", "root_vegetable", "potato", "potato"),
-    ("misc", "misc", "ice", "ice"),
-    ("misc", "misc", "meat tenderizer", "meat tenderizer"),
+# 카테고리 CSV 행 (ingredient, category_name)
+#   - yogurt는 CSV에 없고, salt and pepper는 category_name이 비어 있어 카테고리 없음
+TOY_CATEGORIES = [
+    ("butter", "dairy"),
+    ("milk", "dairy"),
+    ("onion", "vegetables"),
+    ("Cream", "dairy"),
+    ("cheese", "dairy"),
+    ("salt and pepper", ""),
 ]
 # 장난감 그래프 재료 노드 0~5의 이름 (대소문자는 정규화해서 비교)
-TOY_NAMES = ["butter", "Onion", "red onion", "ginger", "garlic", "carrot"]
+TOY_NAMES = ["Butter", "yogurt", "milk", "onion", "cream", "cheese"]
 
 
-def write_taxonomy(directory, rows):
-    path = Path(directory) / "taxonomy.csv"
-    lines = ["food_group,category,base_ingredient,ingredient,note"]
-    lines += [",".join(row) + "," for row in rows]
+def write_categories(directory, rows, name="categories.csv"):
+    path = Path(directory) / name
+    lines = ["ingredient,category_name"] + [",".join(row) for row in rows]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
 
@@ -175,9 +166,13 @@ class EngineTests(unittest.TestCase):
                 actual = loaded.score(loaded(data), pairs, data["Recipe"].x)
             self.assertTrue(torch.allclose(expected, actual))
 
+            # 해시 검사는 꺼 둠: 데이터 파일이 바뀌어도 이전 체크포인트를 그대로 읽음
             artifact.write_bytes(b"other data")
-            with self.assertRaisesRegex(ValueError, "different data file"):
-                load_recipe_model(checkpoint, data, artifact)
+            reused = load_recipe_model(checkpoint, data, artifact)
+            with torch.no_grad():
+                self.assertTrue(
+                    torch.allclose(expected, reused.score(reused(data), pairs, data["Recipe"].x))
+                )
 
     def test_stage2_ranks_unseen_links_and_freezes_recipe_encoder(self):
         torch.manual_seed(7)
@@ -247,128 +242,110 @@ class EngineTests(unittest.TestCase):
             {(0, 1): 1.0, (1, 0): 1.0, (3, 4): 0.75, (4, 3): 0.75},
         )
 
-    # ---- 대체 재료(base_ingredient) 추천 ------------------------------------------------
-    # 장난감 그래프의 재료 노드 0~5 이름. 레시피 0에는 butter(0), garlic(4)이 들어 있다.
-    #   레시피 3에는 red onion(2), garlic(4)이 들어 있다.
+    # ---- 대체 재료 추천 ----------------------------------------------------------------
+    # 장난감 그래프의 재료 노드 0~5 이름은 TOY_NAMES. 레시피 0에는 butter(0, 0.9), cream(4, 0.4)이 들어 있다.
 
-    def _taxonomy_data(self, directory):
+    def _category_data(self, directory):
         data, _ = toy_dataset()
         data["Ingredient"].ingredient_name = list(TOY_NAMES)
-        return data, write_taxonomy(directory, TOY_TAXONOMY)
+        return data, write_categories(directory, TOY_CATEGORIES)
 
-    def test_substitutes_fill_category_first_then_food_group_by_base(self):
+    def test_substitutes_only_consider_same_category(self):
         ingredients = IngredientLinkEncoder(3, 8)
         with TemporaryDirectory() as directory:
-            data, path = self._taxonomy_data(directory)
+            data, path = self._category_data(directory)
             before = data.clone()
-            # 후보 노드 1(onion), 2(red onion), 3(ginger), 5(carrot) 순으로 예측 기여도 반환
             with patch.object(
-                ingredients, "edge_weights",
-                return_value=torch.tensor([0.9, 0.42, 0.1, 0.39]),
+                ingredients, "edge_weights", return_value=torch.tensor([0.5, 0.39])
             ) as predict:
-                result = ingredients.recommend_substitutes(
+                ids, weights = ingredients.recommend_substitutes(
                     data, torch.zeros((6, 8)), 0, 4, top_k=10, category_path=path
                 )
-        # garlic 대체: 같은 base_ingredient, 레시피에 있는 butter, 그래프에 없는 garlic powder 제외
-        self.assertEqual(predict.call_args.args[2].tolist(), [[0, 0, 0, 0], [1, 2, 3, 5]])
-        # 기준 기여도 0.4와의 차이: red onion 0.02, ginger 0.3, onion 0.5 / carrot 0.01
-        #   carrot이 가장 가깝지만 다른 category(2단계)라 같은 category 뒤에 온다.
-        #   onion은 더 가까운 red onion 노드로 한 번만 나온다.
-        self.assertEqual(
-            result,
-            [
-                Substitute("onion", "aromatic", 1, 2, result[0].weight),
-                Substitute("ginger", "aromatic", 1, 3, result[1].weight),
-                Substitute("carrot", "root_vegetable", 2, 5, result[2].weight),
-            ],
-        )
-        self.assertEqual(
-            [round(item.weight, 4) for item in result], [0.42, 0.1, 0.39]
-        )
+        # cream(dairy)의 같은 카테고리: butter(0), milk(2), cheese(5)
+        #   butter는 레시피 0에 이미 있어 제외, onion(vegetables)·yogurt(CSV에 없음)도 제외
+        self.assertEqual(predict.call_args.args[2].tolist(), [[0, 0], [2, 5]])
+        # 기준 기여도 0.4(실제 연결)와 가까운 순: cheese 0.39, milk 0.5
+        self.assertEqual(ids.tolist(), [5, 2])
+        self.assertTrue(torch.allclose(weights, torch.tensor([0.39, 0.5])))
         for edge_type in (CONTRIBUTION, REV_CONTRIBUTION):
             self.assertTrue(
                 torch.equal(data[edge_type].edge_index, before[edge_type].edge_index)
             )
+            self.assertTrue(
+                torch.equal(data[edge_type].edge_weight, before[edge_type].edge_weight)
+            )
 
-    def test_substitutes_skip_group_when_category_fills_top_k(self):
+    def test_substitutes_return_model_predictions(self):
+        data, _ = toy_dataset()
+        data["Ingredient"].ingredient_name = list(TOY_NAMES)
+        recipes = RecipePairGraphSAGE(2, 8, 0.0)
+        ingredients = IngredientLinkEncoder(3, 8)
+        embeddings = recipes(data)
+        with TemporaryDirectory() as directory:
+            path = write_categories(directory, TOY_CATEGORIES)
+            ids, weights = ingredients.recommend_substitutes(
+                data, embeddings, recipe_id=0, ingredient_id=4, category_path=path
+            )
+        self.assertEqual(set(ids.tolist()), {2, 5})
+        pairs = torch.stack((torch.zeros_like(ids), ids))
+        self.assertTrue(
+            torch.allclose(weights, ingredients.edge_weights(data, embeddings, pairs))
+        )
+        differences = (weights - 0.4).abs()
+        self.assertTrue((differences[:-1] <= differences[1:]).all().item())
+
+    def test_substitutes_accept_explicit_reference_and_limit_results(self):
         ingredients = IngredientLinkEncoder(3, 8)
         with TemporaryDirectory() as directory:
-            data, path = self._taxonomy_data(directory)
+            data, path = self._category_data(directory)
             with patch.object(
-                ingredients, "edge_weights",
-                return_value=torch.tensor([0.9, 0.42, 0.1, 0.39]),
+                ingredients, "edge_weights", return_value=torch.tensor([0.5, 0.39])
             ):
-                result = ingredients.recommend_substitutes(
-                    data, torch.zeros((6, 8)), 0, 4, top_k=2, category_path=path
+                ids, weights = ingredients.recommend_substitutes(
+                    data, torch.zeros((6, 8)), 0, 4, top_k=1,
+                    original_contribution=0.5, category_path=path,
                 )
-                explicit = ingredients.recommend_substitutes(
-                    data, torch.zeros((6, 8)), 0, 4, top_k=10,
-                    original_contribution=0.9, category_path=path,
-                )
-        self.assertEqual([item.base_ingredient for item in result], ["onion", "ginger"])
-        # 기준 0.9: onion 노드(0.9)가 가장 가까움
-        self.assertEqual([item.base_ingredient for item in explicit], ["onion", "ginger", "carrot"])
-        self.assertEqual(explicit[0].ingredient_id, 1)
-
-    def test_substitutes_exclude_types_already_in_recipe(self):
-        ingredients = IngredientLinkEncoder(3, 8)
-        with TemporaryDirectory() as directory:
-            data, path = self._taxonomy_data(directory)
-            # 레시피 3에는 red onion이 있으므로 base_ingredient onion(onion, red onion) 전체를 제외
-            with patch.object(
-                ingredients, "edge_weights", return_value=torch.tensor([0.2, 0.3])
-            ) as predict:
-                result = ingredients.recommend_substitutes(
-                    data, torch.zeros((6, 8)), 3, 4, category_path=path
-                )
-        self.assertEqual(predict.call_args.args[2].tolist(), [[3, 3], [3, 5]])
-        self.assertEqual([item.base_ingredient for item in result], ["ginger", "carrot"])
+        self.assertEqual(ids.tolist(), [2])
+        self.assertTrue(torch.allclose(weights, torch.tensor([0.5])))
 
     def test_substitutes_predict_missing_or_previously_predicted_reference(self):
         for predicted_edge in (False, True):
             with self.subTest(predicted_edge=predicted_edge):
                 ingredients = IngredientLinkEncoder(3, 8)
                 with TemporaryDirectory() as directory:
-                    data, path = self._taxonomy_data(directory)
+                    data, path = self._category_data(directory)
                     if predicted_edge:
-                        add_predicted_contribution(data, 0, 1, 0.99)
+                        add_predicted_contribution(data, 0, 2, 0.99)
                     with patch.object(
                         ingredients, "edge_weights",
-                        side_effect=[torch.tensor([0.4]), torch.tensor([0.1, 0.39])],
+                        side_effect=[torch.tensor([0.4]), torch.tensor([0.3])],
                     ) as predict:
-                        result = ingredients.recommend_substitutes(
-                            data, torch.zeros((6, 8)), 0, 1, category_path=path
+                        ids, _ = ingredients.recommend_substitutes(
+                            data, torch.zeros((6, 8)), 0, 2, category_path=path
                         )
-                # onion(1)은 레시피 0에 실제로 연결되지 않았으므로 기준 기여도를 예측
-                self.assertEqual(predict.call_args_list[0].args[2].tolist(), [[0], [1]])
-                self.assertEqual([item.base_ingredient for item in result], ["ginger", "carrot"])
+                # milk(2)는 레시피 0에 실제로 연결되지 않았으므로 기준 기여도를 예측
+                self.assertEqual(predict.call_args_list[0].args[2].tolist(), [[0], [2]])
+                # 후보: cheese(5) (butter·cream은 레시피 0에 있음)
+                self.assertEqual(ids.tolist(), [5])
 
-    def test_substitutes_return_nothing_for_misc_or_empty_candidates(self):
+    def test_substitutes_return_nothing_without_same_category(self):
         ingredients = IngredientLinkEncoder(3, 8)
         with TemporaryDirectory() as directory:
-            data, path = self._taxonomy_data(directory)
-            data["Ingredient"].ingredient_name[4] = "ice"
+            data, path = self._category_data(directory)
             with patch.object(ingredients, "edge_weights") as predict:
-                self.assertEqual(
-                    ingredients.recommend_substitutes(
-                        data, torch.zeros((6, 8)), 0, 4, category_path=path
-                    ),
-                    [],
-                )
-                # butter의 food_group(fat)에는 다른 재료가 없다
-                self.assertEqual(
-                    ingredients.recommend_substitutes(
-                        data, torch.zeros((6, 8)), 0, 0, category_path=path
-                    ),
-                    [],
+                # onion(vegetables)과 같은 카테고리의 다른 재료가 없다
+                ids, weights = ingredients.recommend_substitutes(
+                    data, torch.zeros((6, 8)), 0, 3, category_path=path
                 )
             predict.assert_not_called()
+        self.assertEqual(ids.numel(), 0)
+        self.assertEqual(weights.numel(), 0)
 
     def test_substitutes_validate_inputs(self):
         ingredients = IngredientLinkEncoder(3, 8)
         embeddings = torch.zeros((6, 8))
         with TemporaryDirectory() as directory:
-            data, path = self._taxonomy_data(directory)
+            data, path = self._category_data(directory)
             for kwargs in (
                 {"recipe_id": -1}, {"recipe_id": 6},
                 {"ingredient_id": -1}, {"ingredient_id": 6}, {"top_k": 0},
@@ -383,6 +360,11 @@ class EngineTests(unittest.TestCase):
                             data, embeddings, **arguments, category_path=path
                         )
 
+            # 카테고리 CSV에 없는 재료(yogurt)는 대체 후보를 찾을 수 없음
+            with self.assertRaisesRegex(ValueError, "category CSV"):
+                ingredients.recommend_substitutes(
+                    data, embeddings, 0, 1, category_path=path
+                )
             names = data["Ingredient"].ingredient_name
             del data["Ingredient"].ingredient_name
             with self.assertRaises(ValueError):
@@ -394,30 +376,16 @@ class EngineTests(unittest.TestCase):
                 ingredients.recommend_substitutes(
                     data, embeddings, 0, 4, category_path=path
                 )
-            data["Ingredient"].ingredient_name = [f"x{index}" for index in range(6)]
-            with self.assertRaisesRegex(ValueError, "category CSV"):
-                ingredients.recommend_substitutes(
-                    data, embeddings, 0, 4, category_path=path
-                )
 
-    def test_taxonomy_rejects_type_in_two_categories(self):
+    def test_read_categories_skips_empty_category_name(self):
         with TemporaryDirectory() as directory:
-            path = write_taxonomy(
-                directory,
-                [("vegetable", "aromatic", "onion", "onion"),
-                 ("vegetable", "vegetable", "onion", "pearl onion")],
-            )
-            with self.assertRaisesRegex(ValueError, "two categories"):
-                read_taxonomy(path)
-
-    def test_real_taxonomy_has_two_types_per_category(self):
-        if not SUBSTITUTE_CSV.exists():
-            self.skipTest("대체 재료 분류 CSV 없음")
-        types = defaultdict(set)
-        for entry in read_taxonomy().values():
-            types[entry.category].add(entry.base_ingredient)
-        self.assertEqual([c for c, found in types.items() if len(found) < 2], [])
-        self.assertIn("garlic powder", base_ingredient_members("garlic powder"))
+            categories = read_categories(write_categories(directory, TOY_CATEGORIES))
+        # 이름은 소문자로 정규화, category_name이 빈 salt and pepper는 카테고리 없음
+        self.assertEqual(
+            categories,
+            {"butter": "dairy", "milk": "dairy", "onion": "vegetables",
+             "cream": "dairy", "cheese": "dairy"},
+        )
 
     def _write_contribution_csv(self, directory, rows):
         path = Path(directory) / "contribution.csv"
@@ -426,31 +394,32 @@ class EngineTests(unittest.TestCase):
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         return path
 
-    def test_recipe_recommendations_cover_every_member_of_base_ingredient(self):
+    def test_recipe_recommendations_use_csv_links_ranked_by_similarity(self):
         data, _ = toy_dataset()
         ingredients = IngredientLinkEncoder(3, 8)
         data["Recipe"].raw_id = ["100", "101", "102", "103", "104", "105"]
+        data["Ingredient"].ingredient_name = [
+            "salt", "egg", "milk", "flour", "Garlic", "sugar"
+        ]
         embeddings = torch.tensor(
             [[1.0, 0.0], [0.0, 1.0], [0.9, 0.1], [0.5, 0.5], [-1.0, 0.0], [0.7, 0.3]]
         )
         before = data.clone()
         with TemporaryDirectory() as directory:
-            taxonomy = write_taxonomy(directory, TOY_TAXONOMY)
-            # base_ingredient onion: onion, red onion, sweet onion(그래프 재료 노드에 없어도 CSV 연결로 찾음)
-            # 999는 그래프에 없는 레시피, 103은 다른 base_ingredient 재료에만 연결
+            # 999는 그래프에 없는 레시피, 103은 다른 재료에만 연결
             path = self._write_contribution_csv(
                 directory,
                 [
-                    ("onion", 100, 0.4), ("red onion", 101, 0.2),
-                    ("sweet onion", 102, 0.3), ("onion", 104, 0.1),
-                    ("Red Onion", 105, 0.5), ("onion", 999, 0.5),
-                    ("ginger", 103, 0.1),
+                    ("garlic", 100, 0.4), ("garlic", 101, 0.2),
+                    ("garlic", 102, 0.3), ("garlic", 104, 0.1),
+                    ("garlic", 105, 0.5), ("garlic", 999, 0.5),
+                    ("salt", 103, 0.1), ("sugar", 105, 0.2),
                 ],
             )
-            options = {"contribution_path": path, "category_path": taxonomy}
+            options = {"contribution_path": path}
             with patch.object(ingredients, "edge_weights") as predict:
                 ids, similarities = ingredients.recommend_recipes(
-                    data, embeddings, recipe_id=0, base_ingredient="onion", **options
+                    data, embeddings, ingredient_id=4, recipe_id=0, **options
                 )
                 predict.assert_not_called()
             self.assertEqual(ids.tolist(), [2, 5, 1, 4])
@@ -460,37 +429,36 @@ class EngineTests(unittest.TestCase):
             )
 
             top, _ = ingredients.recommend_recipes(
-                data, embeddings, 0, "onion", top_k=2, **options
+                data, embeddings, ingredient_id=4, recipe_id=0, top_k=2, **options
             )
             self.assertEqual(top.tolist(), [2, 5])
 
             # 빼려는 재료가 들어가는 레시피는 제외한다 (이름 대소문자 무시, 없는 재료는 무시)
             filtered, _ = ingredients.recommend_recipes(
-                data, embeddings, 0, "onion",
-                exclude_ingredients=["Ginger", "red onion", "unknown"], **options
+                data, embeddings, ingredient_id=4, recipe_id=0,
+                exclude_ingredients=["Sugar", "unknown"], **options
             )
-            self.assertEqual(filtered.tolist(), [2, 4])
+            self.assertEqual(filtered.tolist(), [2, 1, 4])
 
             # 1단계 모델을 주면 코사인 대신 학습된 쌍 유사도로 순위를 매긴다
             model = RecipePairGraphSAGE(2, 2, 0.0, raw_cosine_stats=(0.5, 0.2))
             learned = torch.tensor([0.2, 0.9, 0.6, 0.1])  # 후보 101, 102, 104, 105 순
             with patch.object(model, "score", return_value=learned) as score:
                 ids, similarities = ingredients.recommend_recipes(
-                    data, embeddings, 0, "onion", recipe_model=model, **options
+                    data, embeddings, ingredient_id=4, recipe_id=0,
+                    recipe_model=model, **options
                 )
             self.assertEqual(score.call_args.args[1].tolist(), [[0, 0, 0, 0], [1, 2, 4, 5]])
             self.assertTrue(torch.equal(score.call_args.args[2], data["Recipe"].x))
             self.assertEqual(ids.tolist(), [2, 4, 1, 5])
             self.assertTrue(torch.allclose(similarities, torch.tensor([0.9, 0.6, 0.2, 0.1])))
 
-            # 기준 레시피 자신만 연결된 base_ingredient는 후보가 없다
+            # 기준 레시피 자신만 연결된 재료는 후보가 없다
             empty, values = ingredients.recommend_recipes(
-                data, embeddings, 3, "ginger", **options
+                data, embeddings, ingredient_id=0, recipe_id=3, **options
             )
             self.assertEqual(empty.numel(), 0)
             self.assertEqual(values.numel(), 0)
-            with self.assertRaisesRegex(ValueError, "unknown base ingredient"):
-                ingredients.recommend_recipes(data, embeddings, 0, "leek", **options)
         for edge_type in (CONTRIBUTION, REV_CONTRIBUTION):
             self.assertTrue(
                 torch.equal(data[edge_type].edge_index, before[edge_type].edge_index)
@@ -500,24 +468,30 @@ class EngineTests(unittest.TestCase):
         data, _ = toy_dataset()
         ingredients = IngredientLinkEncoder(3, 8)
         embeddings = torch.zeros((6, 8))
-        with TemporaryDirectory() as directory:
-            taxonomy = write_taxonomy(directory, TOY_TAXONOMY)
-            base = {"recipe_id": 0, "base_ingredient": "onion", "category_path": taxonomy}
+        base = {"recipe_id": 0, "ingredient_id": 4}
 
-            broken = data.clone()
-            delattr(broken["Recipe"], "raw_id")
-            with self.assertRaises(ValueError):
-                ingredients.recommend_recipes(broken, embeddings, **base)
+        # 그래프에 원본 ID/재료 이름 대응이 없으면 거부
+        for store, attribute in (("Recipe", "raw_id"), ("Ingredient", "ingredient_name")):
+            with self.subTest(missing=attribute):
+                broken = data.clone()
+                delattr(broken[store], attribute)
+                with self.assertRaises(ValueError):
+                    ingredients.recommend_recipes(broken, embeddings, **base)
 
-            for kwargs in ({"recipe_id": -1}, {"recipe_id": 6}, {"top_k": 0}):
-                with self.subTest(kwargs=kwargs):
-                    with self.assertRaises(ValueError):
-                        ingredients.recommend_recipes(data, embeddings, **{**base, **kwargs})
+        for kwargs in (
+            {"recipe_id": -1}, {"recipe_id": 6},
+            {"ingredient_id": -1}, {"ingredient_id": 6}, {"top_k": 0},
+        ):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(ValueError):
+                    ingredients.recommend_recipes(data, embeddings, **{**base, **kwargs})
 
-            broken = data.clone()
-            broken["Recipe"].raw_id = ["0"]
-            with self.assertRaises(ValueError):
-                ingredients.recommend_recipes(broken, embeddings, **base)
+        for attribute, store in (("raw_id", "Recipe"), ("ingredient_name", "Ingredient")):
+            with self.subTest(short=attribute):
+                broken = data.clone()
+                setattr(broken[store], attribute, ["0"])
+                with self.assertRaises(ValueError):
+                    ingredients.recommend_recipes(broken, embeddings, **base)
 
     def test_contribution_weights_and_reverse_edges(self):
         data, targets = toy_dataset()

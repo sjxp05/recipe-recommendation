@@ -133,7 +133,7 @@ def train_command(args: argparse.Namespace) -> None:
         raise ValueError("epochs, lr and folds must be positive")
     data, targets = load_dataset(args.stage1_data, args.data)
     data = data.to(DEVICE)
-    # 체크포인트의 학습 데이터 해시가 --stage1-data 파일과 다르면 거부
+    # 학습 데이터 해시 검사는 꺼 둠 → 다른 1단계 데이터로 학습한 체크포인트도 그대로 사용
     recipe_model = load_recipe_model(args.stage1_checkpoint, data, args.stage1_data)
     hidden = recipe_model.norm2.normalized_shape[0]
     model, loss = train(

@@ -17,7 +17,6 @@ from collections import defaultdict
 from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
-from typing import NamedTuple
 
 import torch
 from torch import Tensor, nn
@@ -33,12 +32,9 @@ DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 DATA_DIR = Path(__file__).resolve().parents[1] / "data" / "v4"
 CONTRIBUTION_CSV = DATA_DIR / "ingredients_contribution.csv"
-# 2단계 재료 노드 특징(재료 텍스트의 카테고리)에 쓰는 CSV
-CATEGORY_CSV = DATA_DIR / "node_categories.csv"
-# 대체 재료 추천에 쓰는 food_group > category > base_ingredient 분류 (.claude/ingredients_category_guide.md 참고)
-SUBSTITUTE_CSV = DATA_DIR / "ingredients_category_v4_3.csv"
-# 어디와도 대체 관계가 없는 재료를 모아 둔 food_group: 대체 후보를 만들지 않음
-NO_SUBSTITUTE_FOOD_GROUP = "misc"
+# 재료 카테고리 CSV (컬럼: ingredient, category_name)
+#   - 2단계 재료 노드 특징(재료 텍스트의 카테고리)과 대체 재료 추천에 같은 category_name 사용
+CATEGORY_CSV = DATA_DIR / "ingredients_category.csv"
 
 
 def _normalize_name(name: str) -> str:
@@ -74,70 +70,45 @@ def recipes_with_ingredients(
     )
 
 
-class IngredientClass(NamedTuple):
-    # 대체 재료 분류 CSV의 한 재료: food_group > category > base_ingredient
-    food_group: str
-    category: str
-    base_ingredient: str
-
-
 @lru_cache(maxsize=None)
-def _read_taxonomy(path: str) -> dict[str, IngredientClass]:
-    # 재료 이름 -> (food_group, category, base_ingredient)
-    #   (컬럼: food_group, category, base_ingredient, ingredient, note)
-    taxonomy: dict[str, IngredientClass] = {}
-    base_classes: dict[str, IngredientClass] = {}
+def _read_categories(path: str) -> dict[str, str]:
+    # 재료 이름 -> 카테고리 (추천 후보는 category_name이 같은 재료)
+    #   category_name이 빈 재료는 카테고리 없음으로 제외 (빈 값끼리 같은 카테고리로 묶이지 않도록)
     with open(path, newline="", encoding="utf-8-sig") as file:
-        for row in csv.DictReader(file):
-            name = _normalize_name(row["ingredient"])
-            entry = IngredientClass(
-                row["food_group"].strip(),
-                row["category"].strip(),
-                row["base_ingredient"].strip(),
-            )
-            if not name or not all(entry):
-                raise ValueError(f"incomplete row in {path}: {row}")
-            if taxonomy.setdefault(name, entry) != entry:
-                raise ValueError(f"ingredient has two classes: {name}")
-            # base_ingredient 이름만으로 레시피를 찾으므로 한 category에만 있어야 함
-            if base_classes.setdefault(entry.base_ingredient, entry) != entry:
-                raise ValueError(
-                    f"base ingredient belongs to two categories: {entry.base_ingredient}"
-                )
-    return taxonomy
+        return {
+            _normalize_name(row["ingredient"]): row["category_name"].strip()
+            for row in csv.DictReader(file)
+            if row["category_name"].strip()
+        }
 
 
-def read_taxonomy(path: str | Path = SUBSTITUTE_CSV) -> dict[str, IngredientClass]:
-    """대체 재료 분류 CSV를 {재료 이름: (food_group, category, base_ingredient)}으로 읽음"""
-    return _read_taxonomy(str(Path(path).resolve()))
+def read_categories(path: str | Path = CATEGORY_CSV) -> dict[str, str]:
+    """카테고리 CSV를 {재료 이름: category_name}으로 읽음 (같은 파일은 한 번만 읽고 재사용)"""
+    return _read_categories(str(Path(path).resolve()))
 
 
-def base_ingredient_members(
-    base_ingredient: str, path: str | Path = SUBSTITUTE_CSV
-) -> list[str]:
-    """base_ingredient에 속한 재료 이름 목록 (분류 CSV 순서).
+def ingredients_in_same_category(
+    ingredient_name: str,
+    ingredient_names: Sequence[str],
+    path: str | Path = CATEGORY_CSV,
+) -> Tensor:
+    """카테고리 CSV에서 재료의 카테고리를 찾아 같은 카테고리인 재료 노드 인덱스를 반환.
 
-    같은 base_ingredient의 재료(onion, red onion, sweet onion…)는 이름만 다른 같은 재료로 본다.
+    ingredient_names[j]는 j번 Ingredient 노드의 재료 이름이며, 결과에는 기준 재료도 포함된다.
+    카테고리 CSV에 없는 재료 노드는 후보에서 제외한다.
     """
-    names = [
-        name
-        for name, entry in read_taxonomy(path).items()
-        if entry.base_ingredient == base_ingredient
-    ]
-    if not names:
-        raise ValueError(f"unknown base ingredient: {base_ingredient}")
-    return names
-
-
-class Substitute(NamedTuple):
-    # recommend_substitutes()가 추천하는 대체 재료(base_ingredient) 하나
-    base_ingredient: str
-    category: str
-    step: int  # 1: 원래 재료와 같은 category, 2: 같은 food_group의 다른 category
-    ingredient_id: (
-        int  # 이 base_ingredient에서 기준 기여도와 예측 기여도가 가장 가까운 재료 노드
+    categories = read_categories(path)
+    category = categories.get(_normalize_name(ingredient_name))
+    if category is None:
+        raise ValueError(f"ingredient absent from category CSV: {ingredient_name}")
+    return torch.tensor(
+        [
+            index
+            for index, name in enumerate(ingredient_names)
+            if categories.get(_normalize_name(name)) == category
+        ],
+        dtype=torch.long,
     )
-    weight: float  # 그 재료의 예측 기여도
 
 
 def _token_windows(text: str, tokenizer, limit: int) -> list[tuple[str, int]]:
@@ -390,9 +361,11 @@ def load_recipe_model(
 ) -> RecipePairGraphSAGE:
     """1단계 체크포인트(training/stage1.py train의 model.pt)를 읽어 평가 모드의 1단계 모델을 반환 (data와 같은 장치)
 
-    artifact_path를 주면 체크포인트에 기록된 학습 데이터 해시와 일치하는지 확인한다.
+    학습 데이터 해시 검사는 꺼 둠 → 1단계 데이터 pt가 바뀌어도 이전에 학습한 체크포인트를 재사용 가능
+    (artifact_path는 호출 호환용으로만 받음)
     """
     saved = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+    # 해시 검사 비활성화 (이전에 학습한 모델 재사용 목적)
     # if artifact_path is not None and "artifact_sha256" in saved:
     #     if saved["artifact_sha256"] != sha256(artifact_path):
     #         raise ValueError(
@@ -584,20 +557,15 @@ class IngredientLinkEncoder(nn.Module):
         top_k: int = 10,
         *,
         original_contribution: float | None = None,
-        category_path: str | Path = SUBSTITUTE_CSV,
-    ) -> list[Substitute]:
-        """원래 재료를 대신할 base_ingredient를 최대 top_k개 추천
+        category_path: str | Path = CATEGORY_CSV,
+    ) -> tuple[Tensor, Tensor]:
+        """원래 재료와 같은 카테고리의 재료 중 기여도 차이가 작은 순으로 반환
 
-        1. 원래 재료와 같은 category에서 base_ingredient가 다른 재료를 먼저 추천하고,
-        2. top_k개를 못 채우면 같은 food_group의 다른 category 재료로 채운다.
-        각 단계 안에서는 재료 노드를 예측 기여도와 기준 기여도의 차이가 작은 순으로 정렬한 뒤,
-        재료가 처음 나온 순서대로 그 재료의 base_ingredient를 추천한다 (같은 base_ingredient는 한 번만).
-
-        원래 재료의 base_ingredient와, 레시피에 이미 들어 있는 재료의 base_ingredient는 후보에서 제외한다.
-        misc food_group 재료(대체 관계 없음)는 빈 목록을 반환한다.
-        기준 기여도는 전달받은 값 -> 실제 연결의 가중치 -> 모델 예측 순으로 사용한다.
+        후보는 카테고리 CSV에서 원래 재료와 같은 카테고리인 재료로 한정하며, 레시피에 이미 연결된 재료는 제외
+        기준 기여도는 전달받은 값 -> 실제 연결의 가중치 -> 모델 예측 순으로 사용
 
         그래프에 data["Ingredient"].ingredient_name[j] (j번 Ingredient 노드의 재료 이름)이 있어야 함
+        반환값: (후보 재료 노드 인덱스, 예측 기여도)
         """
         ingredient_names = getattr(data["Ingredient"], "ingredient_name", None)
         if ingredient_names is None:
@@ -618,120 +586,85 @@ class IngredientLinkEncoder(nn.Module):
         ):
             raise ValueError("original_contribution must be finite and between 0 and 1")
 
-        taxonomy = read_taxonomy(category_path)
-        classes = [taxonomy.get(_normalize_name(name)) for name in ingredient_names]
-        original = classes[ingredient_id]
-        if original is None:
-            raise ValueError(
-                f"ingredient absent from category CSV: {ingredient_names[ingredient_id]}"
-            )
-        if original.food_group == NO_SUBSTITUTE_FOOD_GROUP:
-            return []
-
         device = recipe_embeddings.device
         store = data[CONTRIBUTION]
         edges = store.edge_index
-        connected = edges[1, edges[0] == recipe_id].tolist()
-        excluded = {original.base_ingredient}
-        excluded.update(
-            classes[j].base_ingredient for j in connected if classes[j] is not None
-        )
-        candidates = [
-            j
-            for j, entry in enumerate(classes)
-            if entry is not None
-            and entry.food_group == original.food_group
-            and entry.base_ingredient not in excluded
+        connected = edges[1, edges[0] == recipe_id].to(device)
+        candidates = ingredients_in_same_category(
+            ingredient_names[ingredient_id], ingredient_names, category_path
+        ).to(device)
+        candidates = candidates[
+            ~torch.isin(candidates, connected) & (candidates != ingredient_id)
         ]
-        if not candidates:
-            return []
+        if candidates.numel() == 0:
+            return candidates, recipe_embeddings.new_empty(0)
 
         if original_contribution is not None:
             reference = recipe_embeddings.new_tensor(original_contribution)
         else:
-            observed = (edges[0] == recipe_id) & (edges[1] == ingredient_id)
+            original = (edges[0] == recipe_id) & (edges[1] == ingredient_id)
             if "is_predicted" in store:
-                observed &= ~store.is_predicted.bool()
-            if observed.any():
-                reference = store.edge_weight[observed][0].to(device)
+                original &= ~store.is_predicted.bool()
+            if original.any():
+                reference = store.edge_weight[original][0].to(device)
             else:
                 pair = torch.tensor([[recipe_id], [ingredient_id]], device=device)
                 reference = self.edge_weights(data, recipe_embeddings, pair)[0]
 
-        nodes = torch.tensor(candidates, dtype=torch.long, device=device)
-        pairs = torch.stack((torch.full_like(nodes, recipe_id), nodes))
-        weights = self.edge_weights(data, recipe_embeddings, pairs).tolist()
-        distances = (torch.tensor(weights) - float(reference)).abs().tolist()
-        step = {
-            j: 1 if classes[j].category == original.category else 2 for j in candidates
-        }
-        order = sorted(
-            range(len(candidates)),
-            key=lambda k: (step[candidates[k]], distances[k]),
-        )
-
-        results: list[Substitute] = []
-        seen: set[str] = set()
-        for k in order:
-            entry = classes[candidates[k]]
-            if entry.base_ingredient in seen:
-                continue
-            seen.add(entry.base_ingredient)
-            results.append(
-                Substitute(
-                    entry.base_ingredient,
-                    entry.category,
-                    step[candidates[k]],
-                    candidates[k],
-                    weights[k],
-                )
-            )
-            if len(results) == top_k:
-                break
-        return results
+        pairs = torch.stack((torch.full_like(candidates, recipe_id), candidates))
+        weights = self.edge_weights(data, recipe_embeddings, pairs)
+        positions = (weights - reference).abs().argsort(stable=True)[:top_k]
+        return candidates[positions], weights[positions]
 
     @torch.no_grad()
     def recommend_recipes(
         self,
         data: HeteroData,
         recipe_embeddings: Tensor,
+        ingredient_id: int,
         recipe_id: int,
-        base_ingredient: str,
         top_k: int = 10,
         *,
         contribution_path: str | Path = CONTRIBUTION_CSV,
-        category_path: str | Path = SUBSTITUTE_CSV,
         recipe_model: RecipePairGraphSAGE | None = None,
         exclude_ingredients: Sequence[str] = (),
     ) -> tuple[Tensor, Tensor]:
-        """base_ingredient에 속한 재료 중 하나라도 들어가는 레시피를 recipe_id와 유사한 순으로 반환
+        """ingredient_id 재료가 실제로 들어가는 레시피 중 recipe_id와 유사한 순으로 반환
 
-        예: base_ingredient "onion"이면 onion, red onion, sweet onion 등이 들어간 레시피가 모두 후보
         후보는 기여도 CSV(data/v4/ingredients_contribution.csv)에 연결된 레시피로 한정하며 기준 레시피는 제외함
         exclude_ingredients(예: 빼려는 재료)가 하나라도 들어가는 레시피도 후보에서 제외함
         recipe_model(1단계 모델)을 주면 학습된 쌍 유사도(0~1)로, 없으면 임베딩 코사인 유사도로 순위를 매김
         (recipe_embeddings는 recipe_model(data)의 정규화하지 않은 출력이어야 함)
 
-        그래프에 data["Recipe"].raw_id[i] (i번 Recipe 노드의 원본 레시피 ID, CSV의 recipe_id)가 있어야 함
+        그래프에 노드 번호와 CSV 표기의 대응이 저장되어 있어야 함
+            data["Recipe"].raw_id[i]: i번 Recipe 노드의 원본 레시피 ID (CSV의 recipe_id)
+            data["Ingredient"].ingredient_name[j]: j번 Ingredient 노드의 재료 이름 (CSV의 ingredient)
         반환값: (후보 레시피 노드 인덱스, 유사도)
         """
         recipe_ids = getattr(data["Recipe"], "raw_id", None)
-        if recipe_ids is None:
-            raise ValueError('data["Recipe"].raw_id is required')
+        ingredient_names = getattr(data["Ingredient"], "ingredient_name", None)
+        if recipe_ids is None or ingredient_names is None:
+            raise ValueError(
+                'data["Recipe"].raw_id and data["Ingredient"].ingredient_name are required'
+            )
         if not 0 <= recipe_id < len(recipe_embeddings):
             raise ValueError("recipe_id is outside the graph")
+        if not 0 <= ingredient_id < data["Ingredient"].num_nodes:
+            raise ValueError("ingredient_id is outside the graph")
         if top_k < 1:
             raise ValueError("top_k must be positive")
         if len(recipe_ids) != len(recipe_embeddings):
             raise ValueError(
                 'data["Recipe"].raw_id must have one entry per Recipe node'
             )
+        if len(ingredient_names) != data["Ingredient"].num_nodes:
+            raise ValueError(
+                'data["Ingredient"].ingredient_name must have one entry per Ingredient node'
+            )
 
         device = recipe_embeddings.device
         candidates = recipes_with_ingredients(
-            base_ingredient_members(base_ingredient, category_path),
-            recipe_ids,
-            contribution_path,
+            [ingredient_names[ingredient_id]], recipe_ids, contribution_path
         ).to(device)
         candidates = candidates[candidates != recipe_id]
         if exclude_ingredients:
