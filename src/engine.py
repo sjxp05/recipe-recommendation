@@ -15,6 +15,7 @@ import hashlib
 import math
 from collections import defaultdict
 from collections.abc import Sequence
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
@@ -30,11 +31,7 @@ REV_CONTRIBUTION = ("Ingredient", "REV_CONTRIBUTION", "Recipe")
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-DATA_DIR = Path(__file__).resolve().parents[1] / "data" / "v4"
-CONTRIBUTION_CSV = DATA_DIR / "ingredients_contribution.csv"
-# 재료 카테고리 CSV (컬럼: ingredient, category_name)
-#   - 2단계 재료 노드 특징(재료 텍스트의 카테고리)과 대체 재료 추천에 같은 category_name 사용
-CATEGORY_CSV = DATA_DIR / "ingredients_category.csv"
+# 파일 경로 상수는 training/data.py에 모아 둠 → 이 모듈의 함수는 CSV 경로를 인자로 받음
 
 
 def _normalize_name(name: str) -> str:
@@ -54,7 +51,7 @@ def _read_contribution_links(path: str) -> dict[str, frozenset[str]]:
 def recipes_with_ingredients(
     ingredient_names: Sequence[str],
     recipe_ids: Sequence[str | int],
-    path: str | Path = CONTRIBUTION_CSV,
+    path: str | Path,
 ) -> Tensor:
     """기여도 CSV에서 재료 중 하나라도 실제로 들어가는 레시피를 찾아 그래프 노드 인덱스로 반환.
 
@@ -122,11 +119,13 @@ def read_categories(path: str | Path) -> CategoryTable:
 def ingredients_in_same_category(
     ingredient_name: str,
     ingredient_names: Sequence[str],
-    path: str | Path = CATEGORY_CSV,
+    path: str | Path,
+    recipe_id: str | int | None = None,
 ) -> Tensor:
     """카테고리 CSV에서 재료의 카테고리를 찾아 같은 카테고리인 재료 노드 인덱스를 반환.
 
     ingredient_names[j]는 j번 Ingredient 노드의 재료 이름이며, 결과에는 기준 재료도 포함된다.
+    카테고리는 recipe_id(원본 레시피 ID) 레시피 기준 (레시피 전용 행 → 기본 행 순, None이면 기본 행만)
     카테고리 CSV에 없는 재료 노드는 후보에서 제외한다.
     """
     table = read_categories(path)
@@ -589,7 +588,7 @@ class IngredientLinkEncoder(nn.Module):
         top_k: int = 10,
         *,
         original_contribution: float | None = None,
-        category_path: str | Path = CATEGORY_CSV,
+        category_path: str | Path,
     ) -> tuple[Tensor, Tensor]:
         """원래 재료와 같은 카테고리의 재료 중 기여도 차이가 작은 순으로 반환
 
@@ -664,13 +663,13 @@ class IngredientLinkEncoder(nn.Module):
         recipe_id: int,
         top_k: int = 10,
         *,
-        contribution_path: str | Path = CONTRIBUTION_CSV,
+        contribution_path: str | Path,
         recipe_model: RecipePairGraphSAGE | None = None,
         exclude_ingredients: Sequence[str] = (),
     ) -> tuple[Tensor, Tensor]:
         """ingredient_id 재료가 실제로 들어가는 레시피 중 recipe_id와 유사한 순으로 반환
 
-        후보는 기여도 CSV(data/v4/ingredients_contribution.csv)에 연결된 레시피로 한정하며 기준 레시피는 제외함
+        후보는 기여도 CSV(contribution_path, 기본 파일은 training.data.CONTRIBUTION_CSV)에 연결된 레시피로 한정하며 기준 레시피는 제외함
         exclude_ingredients(예: 빼려는 재료)가 하나라도 들어가는 레시피도 후보에서 제외함
         recipe_model(1단계 모델)을 주면 학습된 쌍 유사도(0~1)로, 없으면 임베딩 코사인 유사도로 순위를 매김
         (recipe_embeddings는 recipe_model(data)의 정규화하지 않은 출력이어야 함)

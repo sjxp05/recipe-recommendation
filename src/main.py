@@ -24,8 +24,6 @@ from torch import Tensor
 from torch_geometric.data import HeteroData
 
 from src.engine import (
-    CATEGORY_CSV,
-    CONTRIBUTION_CSV,
     DEVICE,
     IngredientLinkEncoder,
     RecipePairGraphSAGE,
@@ -33,6 +31,9 @@ from src.engine import (
     load_recipe_model,
 )
 from training.data import (
+    CATEGORY_CSV,
+    CONTRIBUTION_CSV,
+    RECIPES_CSV,
     STAGE1_CHECKPOINT,
     STAGE1_EMBEDDINGS,
     STAGE2_CHECKPOINT,
@@ -41,8 +42,6 @@ from training.data import (
     read_contributions,
     set_contributions,
 )
-
-RECIPES_CSV = Path("data/v4/recipes_raw_v4.csv")
 
 
 class Quit(Exception):

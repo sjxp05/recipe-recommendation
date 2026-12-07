@@ -18,22 +18,42 @@ from torch import Tensor
 from torch_geometric.data import HeteroData
 
 from src.engine import (
-    CATEGORY_CSV,
     CONTRIBUTION,
-    CONTRIBUTION_CSV,
     REV_CONTRIBUTION,
     SIMILAR,
     _normalize_name,
+    read_categories,
 )
 from training.stage1 import _context_edges
 
-# 1단계(stage1_rebuild) 입력 데이터와 학습된 체크포인트: 읽기 전용
-STAGE1_EMBEDDINGS = Path("data/v4/stage1_rebuild_raw_gte.pt")
-STAGE1_CHECKPOINT = Path("checkpoints/stage1.pt")
+# ---------------- 파일 경로 (src/main.py, ui/server.py, training/* 공통) ----------------
+#   - 프로젝트 루트 기준 절대 경로 → 실행 위치와 관계없이 같은 파일
+#   - Colab 노트북(colab_pipeline.ipynb)은 노트북 [1] 셀에 따로 모아 둠 (/content/data 기준)
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+DATA_DIR = PROJECT_ROOT / "data" / "v4"
+CHECKPOINT_DIR = PROJECT_ROOT / "checkpoints"
+
+# 원본 레시피 (id, name, steps, ingredients): 1단계 입력 텍스트, 추천 화면의 레시피 이름·조리 단계
+RECIPES_CSV = DATA_DIR / "recipes_raw_v4.csv"
+# 레시피 쌍 유사도 정답 (a_id, b_id, similarity 0~4점): 1단계 기준 pt와 쌍이 다르면 새로 분할
+PAIRS_CSV = DATA_DIR / "labeled_pairs_final_form.csv"
+# 레시피–재료 기여도 정답 (ingredient, recipe_id, contribution 0~1)
+CONTRIBUTION_CSV = DATA_DIR / "ingredients_contribution.csv"
+# 재료 카테고리 (ingredient_name, recipe_id, category_name)
+#   - 2단계 재료 노드 특징(재료 텍스트의 카테고리)과 대체 재료 추천에 같은 category_name 사용
+#   - recipe_id 빈칸 → 기본 카테고리, recipe_id 있음 → 그 레시피에서만 적용되는 카테고리
+CATEGORY_CSV = DATA_DIR / "category_2927_normalized.csv"
+
+ARTIFACT_DIR = PROJECT_ROOT / "artifacts"
+# 1단계 데이터 (레시피 순서, GTE 임베딩, train/val/test 쌍 분할)
+#   - training.stage1 prepare: 파일이 있으면 레시피 순서·임베딩 재사용(GTE 인코딩 생략) → 같은 경로에 덮어씀
+#   - 파일이 없으면 RECIPES_CSV의 모든 레시피를 GTE로 인코딩해 새로 만듦
+STAGE1_EMBEDDINGS = ARTIFACT_DIR / "stage1_embeddings.pt"
+STAGE1_CHECKPOINT = CHECKPOINT_DIR / "stage1.pt"
 # 2단계 재료 임베딩 + 기여도 분할 (training.stage2 prepare 결과)
-STAGE2_EMBEDDINGS = Path("data/v4/stage2_embeddings.pt")
-# 2단계 학습 체크포인트: 기존 파일을 덮어쓰지 않도록 tmp/에 저장
-STAGE2_CHECKPOINT = Path("checkpoints/stage2.pt")
+STAGE2_EMBEDDINGS = ARTIFACT_DIR / "stage2_embeddings.pt"
+# 2단계 학습 체크포인트 (training.stage2 train 결과)
+STAGE2_CHECKPOINT = CHECKPOINT_DIR / "stage2.pt"
 
 ContributionRow = tuple[str, str, float]  # (원본 레시피 ID, 재료 이름, 기여도)
 

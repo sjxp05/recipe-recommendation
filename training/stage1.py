@@ -2,15 +2,16 @@
 1단계 레시피 유사도 학습 (GTE 임베딩 + GraphSAGE + 대칭 쌍 MLP)
     - 실행 순서: (select) → prepare → train
     - select : 전체 레시피 CSV에서 1단계 그래프와 기여도 CSV에 필요한 레시피만 골라 CSV 하나로 저장
-    - prepare: 선택한 레시피를 GTETextEncoder로 인코딩해 1단계 데이터 pt 저장
-               (레시피 순서와 train/val/test 분할은 기준 데이터 pt에서 그대로 가져옴)
+    - prepare: 1단계 데이터 pt(--embeddings, 기본 artifacts/stage1_embeddings.pt) 저장
+               (파일이 이미 있으면 레시피 순서·임베딩 재사용 → 쌍이 바뀌었을 때만 새로 분할해 같은 경로에 덮어씀,
+                파일이 없으면 선택한 레시피를 GTETextEncoder로 인코딩)
     - train  : src.engine.RecipePairGraphSAGE 학습 후 검증/테스트 지표와 예측 저장
                (model.pt, metrics.json, history.json, test_predictions.csv)
 
 실행 예:
     python -m training.stage1 select --source ../RAW_recipes_normalized.csv
-    python -m training.stage1 prepare --recipes data/v4/recipes_raw_v4.csv --output tmp/stage1_raw_gte.pt
-    python -m training.stage1 train --data tmp/stage1_raw_gte.pt --out tmp/stage1
+    python -m training.stage1 prepare
+    python -m training.stage1 train --out tmp/stage1
 """
 
 from __future__ import annotations
@@ -213,27 +214,28 @@ def _split_keys(
 
 
 def prepare(args: argparse.Namespace) -> None:
-    # 기준 pt(--reference)가 있으면 레시피 순서·특징(임베딩)을 그대로 쓰고 GTE 인코딩은 건너뜀.
-    # 분할만 --pairs로 정함: 쌍·점수가 기준 분할과 같으면 기준 분할 유지, 다르면 --pairs를 새로 분할.
-    # 기준 pt가 없으면 --recipes의 모든 레시피를 GTE로 인코딩 + --pairs 새 분할
-    if args.reference.exists():
-        reference = torch.load(args.reference, map_location="cpu", weights_only=True)
+    # --embeddings 파일이 이미 있으면 레시피 순서·특징(임베딩)을 그대로 쓰고 GTE 인코딩은 건너뜀.
+    #   분할만 --pairs로 정함: 쌍·점수가 기존 분할과 같으면 유지, 다르면 --pairs를 새로 분할
+    # 파일이 없으면 --recipes의 모든 레시피를 GTE로 인코딩 + --pairs 새 분할
+    # 결과는 같은 --embeddings 경로에 저장 (기존 파일은 덮어씀)
+    if args.embeddings.exists():
+        reference = torch.load(args.embeddings, map_location="cpu", weights_only=True)
         recipe_ids = [str(value) for value in reference["recipe_ids"]]
         id_to_index = {rid: index for index, rid in enumerate(recipe_ids)}
         csv_pairs = _pair_keys(args.pairs)
         absent = sorted({rid for a, b, _ in csv_pairs for rid in (a, b)} - set(id_to_index))
         if absent:
             raise ValueError(
-                f"{len(absent)} recipe(s) in {args.pairs} absent from {args.reference}: "
-                f"{', '.join(absent[:10])} (기준 pt 없이 실행하면 --recipes로 새로 인코딩)"
+                f"{len(absent)} recipe(s) in {args.pairs} absent from {args.embeddings}: "
+                f"{', '.join(absent[:10])} (파일을 옮기거나 지우고 실행하면 --recipes로 새로 인코딩)"
             )
         if csv_pairs == _split_keys(reference["splits"], recipe_ids):
             splits, seed = reference["splits"], reference.get("seed", 42)
-            print(f"using reference {args.reference} (recipe features and splits kept)")
+            print(f"using existing {args.embeddings} (recipe features and splits kept)")
         else:
             splits, seed = split_pairs(args.pairs, id_to_index, args.seed), args.seed
             print(
-                f"using reference {args.reference} recipe features; {args.pairs} differs "
+                f"using existing {args.embeddings} recipe features; {args.pairs} differs "
                 f"({len(csv_pairs)} vs {sum(map(len, reference['splits'].values()))} pairs): "
                 f"re-splitting (seed={seed})"
             )
@@ -250,7 +252,7 @@ def prepare(args: argparse.Namespace) -> None:
         id_to_index = {rid: index for index, rid in enumerate(recipe_ids)}
         splits, seed = split_pairs(args.pairs, id_to_index, args.seed), args.seed
         print(
-            f"{args.reference} not found: splitting pairs from {args.pairs} (seed={seed})"
+            f"{args.embeddings} not found: encoding {args.recipes}, splitting {args.pairs} (seed={seed})"
         )
         encoder = GTETextEncoder()
         texts = [recipe_text(rows[rid]) for rid in recipe_ids]
@@ -267,9 +269,9 @@ def prepare(args: argparse.Namespace) -> None:
             "encoding_strategy": "ordered_token_windows_v1",
             "source_recipes": str(args.recipes),
         }
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    torch.save(artifact, args.output)
-    print(f"saved {len(recipe_ids)} recipes to {args.output}")
+    args.embeddings.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(artifact, args.embeddings)
+    print(f"saved {len(recipe_ids)} recipes to {args.embeddings}")
     for name, split in splits.items():
         print(f"{name}: {len(split)} pairs")
 
@@ -577,8 +579,7 @@ def main() -> None:
         CONTRIBUTION_CSV,
         PAIRS_CSV,
         RECIPES_CSV,
-        STAGE1_EMBEDDINGS,  # 기준 데이터 pt (레시피 순서·분할)
-        STAGE1_OUTPUT,
+        STAGE1_EMBEDDINGS,  # 1단계 데이터 pt (레시피 순서·임베딩·분할)
     )
 
     parser = argparse.ArgumentParser(description="1단계 레시피 유사도 학습")
@@ -593,23 +594,22 @@ def main() -> None:
     prepare_parser = subcommands.add_parser("prepare")
     prepare_parser.add_argument("--recipes", type=Path, default=RECIPES_CSV)
     prepare_parser.add_argument(
-        "--reference",
+        "--embeddings",
         type=Path,
         default=STAGE1_EMBEDDINGS,
-        help="레시피 순서·분할 기준 pt (파일이 없으면 --pairs로 새로 분할)",
+        help="1단계 데이터 pt: 있으면 레시피 순서·임베딩 재사용, 없으면 --recipes로 새로 인코딩 (결과도 이 경로에 저장)",
     )
     prepare_parser.add_argument(
         "--pairs",
         type=Path,
         default=PAIRS_CSV,
-        help="기준 pt가 없을 때 분할할 정답 쌍 CSV (a_id, b_id, similarity 0~4점)",
+        help="정답 쌍 CSV (a_id, b_id, similarity 0~4점): 기존 분할과 다르면 새로 분할",
     )
     prepare_parser.add_argument("--seed", type=int, default=42)
-    prepare_parser.add_argument("--output", type=Path, default=STAGE1_OUTPUT)
     prepare_parser.add_argument("--batch-size", type=int, default=32)
 
     train_parser = subcommands.add_parser("train")
-    train_parser.add_argument("--data", type=Path, default=STAGE1_OUTPUT)
+    train_parser.add_argument("--data", type=Path, default=STAGE1_EMBEDDINGS)
     train_parser.add_argument("--out", type=Path, required=True)
     train_parser.add_argument("--hidden", type=int, default=64)
     train_parser.add_argument("--dropout", type=float, default=0.15)
