@@ -14,7 +14,7 @@
 
 저장소 루트에서 Python 3.10 이상과 `requirements.min.txt`의 라이브러리를 사용한다. 원 실험은 CUDA GPU에서 실행했으며, GTE 모델은 `thenlper/gte-base`를 사용한다. 첫 실행에는 다운로드 가능한 환경 또는 로컬 모델 캐시가 필요하다.
 
-입력 파일 `labeled_pairs_jihee_masked_v5.csv`를 준비해 `--v5`로 지정한다. 이 파일은 별도 전처리 산출물이다. 원 실험 파일의 SHA-256은 `fd2f71f1460c6f70b3ac94fc219dd9ef19c991ae1c5b1984ebcf5b7917600057`이다. 카테고리명은 선택한 체계의 [category_3244.csv](../../data/ingredient_taxonomy/category_3244.csv) 또는 [category_298.csv](../../data/ingredient_taxonomy/category_298.csv)에서 바로 읽는다. 재료명과 레시피 ID가 일치하는 행을 우선하고, 없으면 같은 재료명에서 레시피 ID가 빈 행을 사용한다. 그래프의 재료 노드 ID는 기존 ingredients.csv에서 조회한다.
+입력 파일 `labeled_pairs_jihee_masked_v5.csv`를 준비해 `--v5`로 지정한다. 이 파일은 별도 전처리 산출물이다. 원 실험 파일의 SHA-256은 `fd2f71f1460c6f70b3ac94fc219dd9ef19c991ae1c5b1984ebcf5b7917600057`이다. 카테고리명은 선택한 체계의 [category_3244.csv](../../data/ingredient_taxonomy/v1/category_3244.csv) 또는 [category_298.csv](../../data/ingredient_taxonomy/v1/category_298.csv)에서 바로 읽는다. 재료명과 레시피 ID가 일치하는 행을 우선하고, 없으면 같은 재료명에서 레시피 ID가 빈 행을 사용한다. 그래프의 재료 노드 ID는 기존 ingredients.csv에서 조회한다.
 
 ```shell
 python -m pip install -r requirements.min.txt

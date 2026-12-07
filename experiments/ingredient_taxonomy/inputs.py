@@ -16,7 +16,7 @@ from .masking import MARK, ROLES, aliases, replace_mentions, title_aliases
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "data"
-TABLE = DATA / "ingredient_taxonomy"
+TABLE = DATA / "ingredient_taxonomy" / "v1"
 REFERENCE = DATA / "stage1_rebuild_raw_gte.pt"
 CHECKPOINT = ROOT / "checkpoints/stage1_rebuild_raw_gte_h64.pt"
 
