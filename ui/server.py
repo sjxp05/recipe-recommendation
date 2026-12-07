@@ -26,7 +26,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from src.engine import _normalize_name, read_categories
+from src.engine import read_categories
 from src.main import App, build_parser, find_recipes, find_substitutes, load_app
 
 ROOT = Path(__file__).parent
@@ -95,8 +95,8 @@ def get_substitutes(app: App, recipe_id: str, removed: str) -> list[dict]:
         substitutes = find_substitutes(app, recipe_id, removed, contribution)
     except ValueError:
         return []
-    # 후보는 모두 뺄 재료와 같은 카테고리
-    category_name = read_categories(app.category_path)[_normalize_name(removed)]
+    # 후보는 모두 이 레시피에서 뺄 재료와 같은 카테고리 (레시피 전용 행 → 기본 행)
+    category_name = read_categories(app.category_path).classify(removed, recipe_id)
     return [
         {"ingredient_name": name, "category_name": category_name}
         for name, _ in substitutes

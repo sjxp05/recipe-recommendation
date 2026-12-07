@@ -73,14 +73,21 @@ python -m unittest discover -s tests
 - 1단계 학습(`training.stage1 train`)은 결과 재현을 위해 CPU 단일 스레드·결정론적 연산으로 실행
 - 임베딩 pt와 체크포인트는 CPU 텐서로 저장하므로 GPU가 없는 환경에서도 불러올 수 있음
 
-기본 경로 (`training/data.py`)
+기본 경로: 모든 파일 경로 상수는 `training/data.py` 한곳에 모아 둠 (프로젝트 루트 기준 절대 경로, Colab 노트북은 노트북 [1] 셀에 따로 있음)
 
-| 구분             | 경로                                        | 비고                                                |
-| ---------------- | ------------------------------------------- | --------------------------------------------------- |
-| 1단계 데이터     | `data/stage1_rebuild_raw_gte.pt`            | 레시피 순서·train/val/test 분할의 기준, 읽기 전용   |
-| 1단계 체크포인트 | `checkpoints/stage1_rebuild_raw_gte_h64.pt` | 위 데이터로 학습한 최종 모델 (hidden 64), 읽기 전용 |
-| 2단계 임베딩     | `tmp/stage2_embeddings.pt`                  | `stage2 prepare` 결과                               |
-| 2단계 체크포인트 | `tmp/stage2.pt`                             | `stage2 train` 결과                                 |
+| 상수                | 경로                                      | 비고                                                       |
+| ------------------- | ----------------------------------------- | ---------------------------------------------------------- |
+| `RECIPES_CSV`       | `data/v4/recipes_raw_v4.csv`              | 원본 레시피 (1단계 입력, 추천 화면의 이름·조리 단계)       |
+| `PAIRS_CSV`         | `data/v4/labeled_pairs_final_form.csv`    | 레시피 쌍 유사도 정답                                      |
+| `CONTRIBUTION_CSV`  | `data/v4/ingredients_contribution.csv`    | 레시피–재료 기여도 정답                                    |
+| `CATEGORY_CSV`      | `data/v4/category_2927_normalized.csv`    | 재료 카테고리                                              |
+| `STAGE1_EMBEDDINGS` | `data/v4/stage1_rebuild_raw_gte.pt`       | 1단계 데이터 (레시피 순서·train/val/test 분할 기준), 읽기 전용 |
+| `STAGE1_CHECKPOINT` | `checkpoints/stage1.pt`                   | 1단계 체크포인트, 읽기 전용                                |
+| `STAGE1_OUTPUT`     | `tmp/stage1_raw_gte.pt`                   | `stage1 prepare` 결과                                      |
+| `STAGE2_EMBEDDINGS` | `data/v4/stage2_embeddings.pt`            | `stage2 prepare` 결과                                      |
+| `STAGE2_CHECKPOINT` | `checkpoints/stage2.pt`                   | `stage2 train` 결과                                        |
+
+- `src/engine.py`는 경로 상수를 갖지 않음 → CSV를 읽는 함수·메서드는 경로를 인자로 받음 (`category_path`, `contribution_path` 등)
 
 - 2단계 체크포인트는 학습에 사용한 1단계 모델과 짝이 맞아야 함. 1단계를 새로 학습했다면 2단계도 같은 1단계 경로로 다시 학습
 
@@ -91,9 +98,9 @@ python -m unittest discover -s tests
 | 단계  | 파일                                | 내용                                                                                               |
 | ----- | ----------------------------------- | -------------------------------------------------------------------------------------------------- |
 | 1단계 | `data/recipes_raw_v3.csv`           | 1단계·기여도 CSV에 필요한 원문 레시피 (`id`, `name`, `steps`, `ingredients`), `stage1 select` 결과 |
-| 1단계 | `data/labeled_pairs_masked_v3.csv`  | 레시피 쌍 유사도 정답 (`a_id`, `b_id`, `similarity` 0~4점)                                         |
+| 1단계 | `data/v4/labeled_pairs_final_form.csv` | 레시피 쌍 유사도 정답 (`a_id`, `b_id`, `similarity` 0~4점 등). `stage1 --pairs` 기본값 |
 | 1단계 | `data/stage1_rebuild_raw_gte.pt`    | 레시피 ID 순서(`recipe_ids`), GTE 임베딩(2914 × 768), train/val/test 쌍 분할(2235/478/478)         |
-| 2단계·추천 | `data/v4/ingredients_category.csv` | 재료별 카테고리 (`ingredient`, `category_name`). 재료 특징 텍스트와 대체 재료 추천에 같은 `category_name` 사용 |
+| 2단계·추천 | `data/v4/category_2927_normalized.csv` | 재료별 카테고리 (`ingredient_name`, `recipe_id`, `category_name`). 재료 특징 텍스트와 대체 재료 추천에 같은 `category_name` 사용 |
 | 2단계 | `data/ingredients_contribution.csv` | 레시피–재료 기여도 정답 (`ingredient`, `recipe_id`, `contribution` 0~1)                            |
 | 2단계 | `tmp/stage2_embeddings.pt`          | `stage2 prepare` 결과: 재료 이름 순서, 재료 GTE 임베딩, 기여도 train/test 분할                     |
 
@@ -101,7 +108,9 @@ python -m unittest discover -s tests
 
 - Recipe 노드: 1단계 pt의 `recipe_ids` 순서. `SIMILAR`는 1단계 학습 분할에서 1점 이상인 쌍을 `similarity / 4` 가중치로 양방향 연결
 - Ingredient 노드: 카테고리 CSV와 기여도 CSV에 등장하는 재료 이름의 합집합(소문자·앞뒤 공백 정규화, 알파벳순). 카테고리 CSV에 없는 재료(예: `salt and pepper`)는 카테고리 없이 노드로 포함
-- 재료 특징: `Ingredient: {이름}. Category: {카테고리}.` 텍스트의 GTE 임베딩 (카테고리는 `ingredients_category.csv`의 `category_name`. 카테고리가 없는 재료는 `Ingredient: {이름}.`만 사용)
+- 재료 특징: `Ingredient: {이름}. Category: {카테고리}.` 텍스트의 GTE 임베딩
+    - 카테고리: `category_2927_normalized.csv` 기본 행(`recipe_id` 빈칸)의 `category_name`. 재료 노드는 레시피마다 따로 만들지 않으므로 레시피 전용 행은 쓰지 않음
+    - 기본 행이 없는 재료는 `Ingredient: {이름}.`만 사용
 - `CONTRIBUTION`: 기여도 CSV의 학습 분할(기본 85%)만 메시지 전달 그래프에 포함하고, 테스트 분할(15%)은 평가에만 사용
 - 1단계 데이터에 없는 레시피(평가 쌍에 등장하지 않는 레시피, 현재 `111303` 1개)의 기여도 행은 경고를 출력하고 건너뜀. 재료 임베딩에 없는 재료는 오류
 - 노드별 원본 표기는 `data["Recipe"].raw_id`, `data["Ingredient"].ingredient_name`에 저장
@@ -133,7 +142,11 @@ python -m unittest discover -s tests
 
 #### 같은 카테고리에서 기여도가 비슷한 대체 재료 찾기
 
-카테고리는 `data/v4/ingredients_category.csv`의 `category_name` (2단계 재료 특징과 같은 카테고리)
+카테고리는 `data/v4/category_2927_normalized.csv`의 `category_name` (2단계 재료 특징과 같은 카테고리)
+
+- `recipe_id` 빈칸 → 그 재료의 기본 카테고리 (전용 행이 없는 모든 레시피에 적용)
+- `recipe_id` 있음 → 그 레시피에서만 적용되는 카테고리 (예: `milk`는 레시피 274717에서만 `Whole milk`)
+- `read_categories()`로 읽고 `CategoryTable.classify(재료, 원본 레시피 ID)`로 조회 (레시피 전용 행 → 기본 행 순)
 
 `recommend_substitutes()`: 원래 재료와 `category_name`이 같은 재료를 후보로, 원래 재료의 기여도 `cont_a`와 후보 재료의 예측 기여도 `cont_b` 사이의 `abs(cont_b - cont_a)`가 작은 순으로 최대 `top_k`개를 `(ingredient_ids, weights)`로 반환
 
@@ -143,6 +156,7 @@ ingredient_ids, weights = ingredient_model.recommend_substitutes(
     recipe_id=0,
     ingredient_id=4,  # 대체할 원래 재료의 노드 ID
     top_k=10,
+    category_path=CATEGORY_CSV,  # from training.data import CATEGORY_CSV
     # original_contribution=0.4,  # cont_a를 직접 알고 있다면 지정 가능
 )
 # ingredient_ids: 후보 재료 노드 인덱스, weights: 원래 레시피에서의 예측 기여도
@@ -150,9 +164,11 @@ ingredient_ids, weights = ingredient_model.recommend_substitutes(
 
 - 기준 기여도: `original_contribution`을 우선 사용하고, 생략하면 원래 레시피–재료의 실제 연결 가중치 사용. 실제 연결이 없으면 해당 쌍의 기여도를 모델로 예측 (`is_predicted=True`인 연결은 기준값으로 사용하지 않음)
 
+- 원래 재료와 후보 재료 모두 `recipe_id` 레시피 기준 카테고리로 비교 (`data["Recipe"].raw_id`가 없으면 기본 행만 사용)
+
 - 원래 재료, 해당 레시피에 이미 들어 있는 재료, 카테고리 CSV에 없거나 `category_name`이 빈 재료는 후보에서 제외. 같은 카테고리에 다른 재료가 없으면 빈 결과 반환
 
-- 카테고리를 재료 이름으로 찾으므로 그래프에 `data["Ingredient"].ingredient_name` 저장 필요. 원래 재료가 카테고리 CSV에 없으면 `ValueError` 발생. 다른 카테고리 파일은 `category_path`로 지정 가능
+- 카테고리를 재료 이름으로 찾으므로 그래프에 `data["Ingredient"].ingredient_name` 저장 필요. 원래 재료가 카테고리 CSV에 없으면 `ValueError` 발생. 카테고리 파일은 `category_path`로 지정 (기본 파일: `training.data.CATEGORY_CSV`)
 
 #### 대체 재료가 들어가는 유사 레시피 찾기
 
@@ -176,7 +192,7 @@ recipe_ids, similarities = ingredient_model.recommend_recipes(
     top_k=10,
     recipe_model=recipe_model,  # 1단계 쌍 유사도로 순위 (생략 시 코사인 유사도)
     exclude_ingredients=["cream"],  # 빼려는 재료가 들어간 레시피는 제외
-    # contribution_path="data/v4/ingredients_contribution.csv",
+    contribution_path=CONTRIBUTION_CSV,  # from training.data import CONTRIBUTION_CSV
 )
 ```
 
@@ -286,7 +302,7 @@ python -m src.main
 
 - 빈 입력(Enter)은 처음으로, `q`·`quit`·`exit`는 종료
 - 추천용 그래프에는 기여도 CSV의 train·test 연결을 모두 포함 (레시피에 이미 들어 있는 재료가 대체 후보로 나오지 않도록)
-- 카테고리 CSV(`--categories`, 기본 `data/v4/ingredients_category.csv`)에 없는 재료는 대체 재료를 찾을 수 없다는 안내를 출력
+- 카테고리 CSV(`--categories`, 기본 `data/v4/category_2927_normalized.csv`)에 없는 재료는 대체 재료를 찾을 수 없다는 안내를 출력
 - 필요한 임베딩·체크포인트가 없으면 생성 명령을 안내하고 종료
 - 1·2단계 hidden 크기가 다르거나 그래프 없이 학습한 1단계 체크포인트면 안내 후 종료
 - 파이프(예: PowerShell)로 넣은 입력의 BOM은 자동으로 제거

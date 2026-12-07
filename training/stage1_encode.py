@@ -17,8 +17,7 @@ from pathlib import Path
 
 import torch
 
-from src.engine import CONTRIBUTION_CSV
-from training.data import STAGE1_EMBEDDINGS, read_contributions
+from training.data import CONTRIBUTION_CSV, STAGE1_EMBEDDINGS, read_contributions
 from training.stage1 import recipe_text
 
 SELECTED_RECIPES = Path("data/recipes_raw_v3.csv")

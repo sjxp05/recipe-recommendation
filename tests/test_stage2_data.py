@@ -28,11 +28,13 @@ class Stage2DataTests(unittest.TestCase):
         self.directory = Path(directory.name)
         self.categories = self._write(
             "category.csv",
-            "ingredient,category_name\n"
-            "milk,Dairy milk\n"
-            "Butter,Dairy butter\n"
-            "flour,Grain flour (cooking state unspecified)\n"
-            "carrot,Vegetables\n",
+            "ingredient_name,recipe_id,category_name\n"
+            "milk,,Dairy milk\n"
+            "Butter,,Dairy butter\n"
+            "flour,,Grain flour (cooking state unspecified)\n"
+            "flour,101,Gluten-free flour\n"
+            "carrot,,Vegetables\n"
+            "yeast,102,Leavening agents\n",
         )
         self.contributions = self._write(
             "contribution.csv",
@@ -76,15 +78,16 @@ class Stage2DataTests(unittest.TestCase):
 
     def test_ingredients_are_union_of_both_csvs_with_categories(self):
         names, categories = read_ingredients(self.categories, self.contributions)
+        # yeast: 레시피 전용 행만 있어도 재료 노드는 만든다
         self.assertEqual(
-            names, ["butter", "carrot", "flour", "milk", "salt and pepper"]
+            names, ["butter", "carrot", "flour", "milk", "salt and pepper", "yeast"]
         )
-        # 카테고리는 category_name 컬럼
+        # 카테고리는 기본 행(recipe_id 빈칸)의 category_name: flour의 101 전용 행은 노드 특징에 쓰지 않음
         self.assertEqual(
             categories,
             [
                 "Dairy butter", "Vegetables",
-                "Grain flour (cooking state unspecified)", "Dairy milk", "",
+                "Grain flour (cooking state unspecified)", "Dairy milk", "", "",
             ],
         )
         self.assertEqual(
@@ -96,9 +99,9 @@ class Stage2DataTests(unittest.TestCase):
     def test_empty_category_text_means_uncategorized(self):
         path = self._write(
             "empty_category.csv",
-            "ingredient,category_name\n"
-            "milk,Dairy milk\n"
-            "salt and pepper,\n",
+            "ingredient_name,recipe_id,category_name\n"
+            "milk,,Dairy milk\n"
+            "salt and pepper,,\n",
         )
         names, categories = read_ingredients(path, self.contributions)
         self.assertEqual(names, ["butter", "flour", "milk", "salt and pepper"])
@@ -107,7 +110,7 @@ class Stage2DataTests(unittest.TestCase):
     def test_conflicting_category_is_rejected(self):
         path = self._write(
             "bad.csv",
-            "ingredient,category_name\nmilk,Dairy milk\nMilk,Beverages\n",
+            "ingredient_name,recipe_id,category_name\nmilk,,Dairy milk\nMilk,,Beverages\n",
         )
         with self.assertRaisesRegex(ValueError, "two categories"):
             read_ingredients(path, self.contributions)

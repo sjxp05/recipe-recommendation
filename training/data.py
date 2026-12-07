@@ -47,28 +47,20 @@ def read_ingredients(
     category_path: str | Path = CATEGORY_CSV,
     contribution_path: str | Path = CONTRIBUTION_CSV,
 ) -> tuple[list[str], list[str]]:
-    """재료 노드 목록(이름, 카테고리)을 반환. 카테고리 CSV에 없는 재료의 카테고리는 빈 문자열
+    """재료 노드 목록(이름, 카테고리)을 반환
 
-    카테고리는 카테고리 CSV의 category_name 컬럼 (대체 재료 추천과 같은 카테고리)
+    - 카테고리: 카테고리 CSV 기본 행(recipe_id 빈칸)의 category_name
+    - 재료 노드는 레시피마다 따로 만들지 않으므로 레시피 전용 행(recipe_id 있음)은 노드 특징에 쓰지 않음
+    - 기본 행이 없는 재료(기여도 CSV에만 있거나 레시피 전용 행만 있음)의 카테고리는 빈 문자열
     """
-    categories: dict[str, str] = {}
-    for row in _read_csv(category_path):
-        name, category = (
-            _normalize_name(row["ingredient"]),
-            row["category_name"].strip(),
-        )
-        if not name:
-            raise ValueError(f"empty ingredient in {category_path}")
-        if not category:
-            continue  # category_name이 빈 재료는 카테고리 없음으로 처리
-        if categories.setdefault(name, category) != category:
-            raise ValueError(f"ingredient has two categories: {name}")
-    names = set(categories)
+    table = read_categories(category_path)
+    names = set(table.default)
+    names.update(name for _, name in table.by_recipe)
     names.update(
         _normalize_name(row["ingredient"]) for row in _read_csv(contribution_path)
     )
     ordered = sorted(names)
-    return ordered, [categories.get(name, "") for name in ordered]
+    return ordered, [table.default.get(name, "") for name in ordered]
 
 
 def ingredient_text(name: str, category: str) -> str:

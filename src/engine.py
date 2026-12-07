@@ -70,20 +70,52 @@ def recipes_with_ingredients(
     )
 
 
+@dataclass(frozen=True)
+class CategoryTable:
+    # 카테고리 CSV 내용 (컬럼: ingredient_name, recipe_id, category_name)
+    #   - default: 재료 이름 → 기본 카테고리 (recipe_id 빈칸 행, 전용 행이 없는 모든 레시피에 적용)
+    #   - by_recipe: (원본 레시피 ID, 재료 이름) → 그 레시피에서만 적용되는 카테고리 (recipe_id 있는 행)
+    default: dict[str, str]
+    by_recipe: dict[tuple[str, str], str]
+
+    def classify(self, name: str, recipe_id: str | int | None = None) -> str | None:
+        """recipe_id 레시피에서의 재료 카테고리 (레시피 전용 행 → 기본 행 순, 둘 다 없으면 None)"""
+        name = _normalize_name(name)
+        if recipe_id is not None:
+            category = self.by_recipe.get((str(recipe_id).strip(), name))
+            if category is not None:
+                return category
+        return self.default.get(name)
+
+
 @lru_cache(maxsize=None)
-def _read_categories(path: str) -> dict[str, str]:
-    # 재료 이름 -> 카테고리 (추천 후보는 category_name이 같은 재료)
-    #   category_name이 빈 재료는 카테고리 없음으로 제외 (빈 값끼리 같은 카테고리로 묶이지 않도록)
+def _read_categories(path: str) -> CategoryTable:
+    # category_name이 빈 행은 카테고리 없음으로 건너뜀 (빈 값끼리 같은 카테고리로 묶이지 않도록)
+    default: dict[str, str] = {}
+    by_recipe: dict[tuple[str, str], str] = {}
     with open(path, newline="", encoding="utf-8-sig") as file:
-        return {
-            _normalize_name(row["ingredient"]): row["category_name"].strip()
-            for row in csv.DictReader(file)
-            if row["category_name"].strip()
-        }
+        reader = csv.DictReader(file)
+        columns = {"ingredient_name", "recipe_id", "category_name"}
+        if not columns <= set(reader.fieldnames or ()):
+            raise ValueError(
+                f"category CSV needs columns {', '.join(sorted(columns))}: {path}"
+            )
+        for row in reader:
+            name = _normalize_name(row["ingredient_name"])
+            recipe_id = row["recipe_id"].strip()
+            category = row["category_name"].strip()
+            if not name:
+                raise ValueError(f"empty ingredient in {path}")
+            if not category:
+                continue
+            table, key = (by_recipe, (recipe_id, name)) if recipe_id else (default, name)
+            if table.setdefault(key, category) != category:
+                raise ValueError(f"ingredient has two categories: {key}")
+    return CategoryTable(default, by_recipe)
 
 
-def read_categories(path: str | Path = CATEGORY_CSV) -> dict[str, str]:
-    """카테고리 CSV를 {재료 이름: category_name}으로 읽음 (같은 파일은 한 번만 읽고 재사용)"""
+def read_categories(path: str | Path) -> CategoryTable:
+    """카테고리 CSV를 읽음 (같은 파일은 한 번만 읽고 재사용)"""
     return _read_categories(str(Path(path).resolve()))
 
 
@@ -97,15 +129,15 @@ def ingredients_in_same_category(
     ingredient_names[j]는 j번 Ingredient 노드의 재료 이름이며, 결과에는 기준 재료도 포함된다.
     카테고리 CSV에 없는 재료 노드는 후보에서 제외한다.
     """
-    categories = read_categories(path)
-    category = categories.get(_normalize_name(ingredient_name))
+    table = read_categories(path)
+    category = table.classify(ingredient_name, recipe_id)
     if category is None:
         raise ValueError(f"ingredient absent from category CSV: {ingredient_name}")
     return torch.tensor(
         [
             index
             for index, name in enumerate(ingredient_names)
-            if categories.get(_normalize_name(name)) == category
+            if table.classify(name, recipe_id) == category
         ],
         dtype=torch.long,
     )
@@ -562,6 +594,8 @@ class IngredientLinkEncoder(nn.Module):
         """원래 재료와 같은 카테고리의 재료 중 기여도 차이가 작은 순으로 반환
 
         후보는 카테고리 CSV에서 원래 재료와 같은 카테고리인 재료로 한정하며, 레시피에 이미 연결된 재료는 제외
+        카테고리는 recipe_id 레시피 기준: 그 레시피 전용 행(recipe_id 있음) → 기본 행 순
+        (data["Recipe"].raw_id가 없으면 기본 행만 사용)
         기준 기여도는 전달받은 값 -> 실제 연결의 가중치 -> 모델 예측 순으로 사용
 
         그래프에 data["Ingredient"].ingredient_name[j] (j번 Ingredient 노드의 재료 이름)이 있어야 함
@@ -590,8 +624,13 @@ class IngredientLinkEncoder(nn.Module):
         store = data[CONTRIBUTION]
         edges = store.edge_index
         connected = edges[1, edges[0] == recipe_id].to(device)
+        # 카테고리는 이 레시피 기준 (레시피 전용 행 → 기본 행)
+        raw_ids = getattr(data["Recipe"], "raw_id", None)
         candidates = ingredients_in_same_category(
-            ingredient_names[ingredient_id], ingredient_names, category_path
+            ingredient_names[ingredient_id],
+            ingredient_names,
+            category_path,
+            recipe_id=raw_ids[recipe_id] if raw_ids is not None else None,
         ).to(device)
         candidates = candidates[
             ~torch.isin(candidates, connected) & (candidates != ingredient_id)

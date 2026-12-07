@@ -13,14 +13,14 @@ import torch
 from torch.nn import functional as F
 
 from src.engine import (
-    CATEGORY_CSV,
     CONTRIBUTION,
-    CONTRIBUTION_CSV,
     DEVICE,
     IngredientLinkEncoder,
     load_recipe_model,
 )
 from training.data import (
+    CATEGORY_CSV,
+    CONTRIBUTION_CSV,
     STAGE1_CHECKPOINT,
     STAGE1_EMBEDDINGS,
     STAGE2_CHECKPOINT,

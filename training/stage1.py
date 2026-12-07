@@ -26,11 +26,8 @@ from pathlib import Path
 import torch
 from torch.nn import functional as F
 
-from src.engine import CONTRIBUTION_CSV, RecipePairGraphSAGE, sha256
+from src.engine import RecipePairGraphSAGE, sha256
 
-SELECTED_RECIPES = Path("data/v4/recipes_raw_v4.csv")
-PAIRS_CSV = Path("data/v4/labeled_pairs_masked_v4.csv")
-OUTPUT = Path("tmp/stage1_raw_gte.pt")
 COLUMNS = ("id", "name", "steps", "ingredients")
 THRESHOLDS = (0.2, 0.4, 0.6, 0.8)  # 0~1 유사도에서 0/1/2/3/4점을 나누는 경계
 
@@ -575,7 +572,14 @@ def train(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
-    from training.data import STAGE1_EMBEDDINGS  # 기준 데이터 pt (레시피 순서·분할)
+    # 파일 경로는 training/data.py에 모아 둠 (training.data가 이 모듈을 import하므로 여기서 import)
+    from training.data import (
+        CONTRIBUTION_CSV,
+        PAIRS_CSV,
+        RECIPES_CSV,
+        STAGE1_EMBEDDINGS,  # 기준 데이터 pt (레시피 순서·분할)
+        STAGE1_OUTPUT,
+    )
 
     parser = argparse.ArgumentParser(description="1단계 레시피 유사도 학습")
     subcommands = parser.add_subparsers(dest="command", required=True)
@@ -584,10 +588,10 @@ def main() -> None:
     select_parser.add_argument("--source", type=Path, required=True)
     select_parser.add_argument("--reference", type=Path, default=STAGE1_EMBEDDINGS)
     select_parser.add_argument("--contributions", type=Path, default=CONTRIBUTION_CSV)
-    select_parser.add_argument("--output", type=Path, default=SELECTED_RECIPES)
+    select_parser.add_argument("--output", type=Path, default=RECIPES_CSV)
 
     prepare_parser = subcommands.add_parser("prepare")
-    prepare_parser.add_argument("--recipes", type=Path, default=SELECTED_RECIPES)
+    prepare_parser.add_argument("--recipes", type=Path, default=RECIPES_CSV)
     prepare_parser.add_argument(
         "--reference",
         type=Path,
@@ -601,11 +605,11 @@ def main() -> None:
         help="기준 pt가 없을 때 분할할 정답 쌍 CSV (a_id, b_id, similarity 0~4점)",
     )
     prepare_parser.add_argument("--seed", type=int, default=42)
-    prepare_parser.add_argument("--output", type=Path, default=OUTPUT)
+    prepare_parser.add_argument("--output", type=Path, default=STAGE1_OUTPUT)
     prepare_parser.add_argument("--batch-size", type=int, default=32)
 
     train_parser = subcommands.add_parser("train")
-    train_parser.add_argument("--data", type=Path, default=OUTPUT)
+    train_parser.add_argument("--data", type=Path, default=STAGE1_OUTPUT)
     train_parser.add_argument("--out", type=Path, required=True)
     train_parser.add_argument("--hidden", type=int, default=64)
     train_parser.add_argument("--dropout", type=float, default=0.15)

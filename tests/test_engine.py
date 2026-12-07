@@ -38,15 +38,18 @@ TOY_TARGETS = {
     "test": [(2, 1, 0.85), (5, 3, 0.8), (2, 3, 0.0), (5, 1, 0.0), (2, 5, 0.35), (5, 4, 0.3)],
 }
 
-# 카테고리 CSV 행 (ingredient, category_name)
+# 카테고리 CSV 행 (ingredient_name, recipe_id, category_name)
+#   - recipe_id 빈칸: 기본 카테고리, recipe_id 있음: 그 레시피에서만 적용 (장난감 그래프의 원본 레시피 ID는 r0~r5)
 #   - yogurt는 CSV에 없고, salt and pepper는 category_name이 비어 있어 카테고리 없음
 TOY_CATEGORIES = [
-    ("butter", "dairy"),
-    ("milk", "dairy"),
-    ("onion", "vegetables"),
-    ("Cream", "dairy"),
-    ("cheese", "dairy"),
-    ("salt and pepper", ""),
+    ("butter", "", "dairy"),
+    ("milk", "", "dairy"),
+    ("onion", "", "vegetables"),
+    ("onion", "r1", "dairy"),  # 레시피 r1에서만 onion은 dairy
+    ("Cream", "", "dairy"),
+    ("cream", "r3", "vegetables"),  # 레시피 r3에서만 cream은 vegetables
+    ("cheese", "", "dairy"),
+    ("salt and pepper", "", ""),
 ]
 # 장난감 그래프 재료 노드 0~5의 이름 (대소문자는 정규화해서 비교)
 TOY_NAMES = ["Butter", "yogurt", "milk", "onion", "cream", "cheese"]
@@ -54,7 +57,7 @@ TOY_NAMES = ["Butter", "yogurt", "milk", "onion", "cream", "cheese"]
 
 def write_categories(directory, rows, name="categories.csv"):
     path = Path(directory) / name
-    lines = ["ingredient,category_name"] + [",".join(row) for row in rows]
+    lines = ["ingredient_name,recipe_id,category_name"] + [",".join(row) for row in rows]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
 
@@ -377,15 +380,67 @@ class EngineTests(unittest.TestCase):
                     data, embeddings, 0, 4, category_path=path
                 )
 
-    def test_read_categories_skips_empty_category_name(self):
+    def test_substitutes_use_recipe_specific_category(self):
+        ingredients = IngredientLinkEncoder(3, 8)
         with TemporaryDirectory() as directory:
-            categories = read_categories(write_categories(directory, TOY_CATEGORIES))
+            data, path = self._category_data(directory)
+            # 레시피 1(재료 yogurt, cheese)에서 onion은 dairy → cream(dairy)의 후보
+            #   cheese(5)는 레시피 1에 이미 있어 제외
+            with patch.object(
+                ingredients, "edge_weights", return_value=torch.tensor([0.1, 0.2, 0.3])
+            ) as predict:
+                ingredients.recommend_substitutes(
+                    data, torch.zeros((6, 8)), 1, 4, category_path=path
+                )
+            self.assertEqual(predict.call_args_list[-1].args[2].tolist(), [[1, 1, 1], [0, 2, 3]])
+            # 레시피 3에서 cream은 vegetables → 기본 카테고리가 vegetables인 onion이 후보
+            with patch.object(
+                ingredients, "edge_weights", return_value=torch.tensor([0.2])
+            ) as predict:
+                ids, _ = ingredients.recommend_substitutes(
+                    data, torch.zeros((6, 8)), 3, 4, category_path=path
+                )
+            self.assertEqual(predict.call_args.args[2].tolist(), [[3], [3]])
+            self.assertEqual(ids.tolist(), [3])
+            # 원본 레시피 ID가 없으면 기본 카테고리만 사용 (레시피 3에서도 cream은 dairy)
+            del data["Recipe"].raw_id
+            with patch.object(
+                ingredients, "edge_weights", return_value=torch.tensor([0.2, 0.3])
+            ) as predict:
+                ingredients.recommend_substitutes(
+                    data, torch.zeros((6, 8)), 3, 4, category_path=path
+                )
+            self.assertEqual(predict.call_args.args[2].tolist(), [[3, 3], [0, 5]])
+
+    def test_read_categories_prefers_recipe_specific_row(self):
+        with TemporaryDirectory() as directory:
+            table = read_categories(write_categories(directory, TOY_CATEGORIES))
         # 이름은 소문자로 정규화, category_name이 빈 salt and pepper는 카테고리 없음
         self.assertEqual(
-            categories,
+            table.default,
             {"butter": "dairy", "milk": "dairy", "onion": "vegetables",
              "cream": "dairy", "cheese": "dairy"},
         )
+        self.assertEqual(table.by_recipe, {("r1", "onion"): "dairy", ("r3", "cream"): "vegetables"})
+        self.assertEqual(table.classify("Onion", "r1"), "dairy")
+        self.assertEqual(table.classify("onion", "r2"), "vegetables")  # 전용 행이 없는 레시피
+        self.assertEqual(table.classify("onion"), "vegetables")
+        self.assertIsNone(table.classify("salt and pepper", "r1"))
+
+    def test_read_categories_rejects_bad_rows(self):
+        with TemporaryDirectory() as directory:
+            for name, rows, message in (
+                ("conflict.csv", [("milk", "", "dairy"), ("Milk", "", "drinks")], "two categories"),
+                ("conflict_recipe.csv", [("milk", "r1", "dairy"), ("milk", "r1", "drinks")], "two categories"),
+                ("empty_name.csv", [(" ", "", "dairy")], "empty ingredient"),
+            ):
+                with self.subTest(name=name):
+                    with self.assertRaisesRegex(ValueError, message):
+                        read_categories(write_categories(directory, rows, name=name))
+            old = Path(directory) / "old.csv"
+            old.write_text("ingredient,category_name\nmilk,dairy\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "needs columns"):
+                read_categories(old)
 
     def _write_contribution_csv(self, directory, rows):
         path = Path(directory) / "contribution.csv"
@@ -468,7 +523,7 @@ class EngineTests(unittest.TestCase):
         data, _ = toy_dataset()
         ingredients = IngredientLinkEncoder(3, 8)
         embeddings = torch.zeros((6, 8))
-        base = {"recipe_id": 0, "ingredient_id": 4}
+        base = {"recipe_id": 0, "ingredient_id": 4, "contribution_path": "unused.csv"}
 
         # 그래프에 원본 ID/재료 이름 대응이 없으면 거부
         for store, attribute in (("Recipe", "raw_id"), ("Ingredient", "ingredient_name")):
