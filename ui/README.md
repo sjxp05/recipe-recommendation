@@ -33,7 +33,7 @@ python -m ui.server --top-k 5 --stage2-checkpoint <2단계 체크포인트>
 
 | 화면 동작        | 경로                                                                               | 응답                                                  |
 | ---------------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| 원본 레시피 목록 | `/api/recipes`                                                                     | `[{id, name}]` (이름순)                               |
+| 원본 레시피 목록 | `/api/recipes`                                                                     | `[{id, name}]` (레시피 CSV 순서 상위 100개)           |
 | 원본 레시피 상세 | `/api/recipes/<id>`                                                                | `{id, name, ingredients, steps}`                      |
 | 뺄 재료 선택     | `/api/substitutes?recipe_id=&ingredient_name=<뺄 재료>`                            | `[{ingredient_name, category_name}]`                  |
 | 대체할 재료 선택 | `/api/substitute-recipes?recipe_id=&ingredient_name=<대체 재료>&removed=<뺄 재료>` | `[{id, name, similarity}]` (유사도 높은 순)           |
@@ -41,19 +41,19 @@ python -m ui.server --top-k 5 --stage2-checkpoint <2단계 체크포인트>
 
 응답 필드
 
-- 레시피 목록: 그래프와 기여도 CSV에 모두 있는 레시피만
+- 레시피 목록: 그래프와 기여도 CSV에 모두 있는 레시피 중 레시피 CSV 순서로 상위 100개 (`server.py`의 `RECIPE_LIST_LIMIT`)
 - `ingredients`: 기여도 CSV의 재료 이름 (기여도 높은 순)
     - 모델이 쓰는 이름과 같으므로 뺄 재료를 고를 때 그대로 전송
-- 대체 재료 후보: 그 레시피에서 뺄 재료와 `category_name`이 같은 재료 (레시피 전용 카테고리 행 반영, 응답의 `category_name`은 그 카테고리 이름, 화면에서 재료 이름 아래에 표시)
+- 대체 재료 후보: 그 레시피에서 뺄 재료와 `category_name`이 같은 재료 (기여도가 비슷한 순, 레시피 전용 카테고리 행 반영, 응답의 `category_name`은 그 카테고리 이름, 화면에서 재료 이름 아래에 표시)
 - `matched`: `ingredients` 중 고른 대체 재료 (화면에서 초록색으로 강조)
 - 상세 응답의 `similarity`: 항상 `null` (화면은 목록의 유사도를 대신 표시)
-- 분류 정보가 없는 재료를 빼려고 하면 빈 목록 (화면에 "대체 후보가 없어요" 표시)
+- 카테고리 정보가 없는 재료를 빼려고 하면 빈 목록 (화면에 "대체 후보가 없어요" 표시)
 
 오류 응답
 
 - 형태: `{"error": "..."}` (화면 위쪽에 메시지 표시)
-- 400: 파라미터 누락, 분류 CSV에 없는 대체 재료
-- 404: 없는 레시피, 그 레시피에 없는 재료
+- 400: 파라미터 누락 (그 밖의 `ValueError` 포함)
+- 404: 없는 API 경로, 없는 레시피, 그 레시피에 없는 뺄 재료, 그래프에 없는 대체 재료
 - 500: 그 밖의 예외
 
 ## Colab / 노트북에서 실행

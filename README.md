@@ -29,7 +29,7 @@
 #### 2단계
 
 `IngredientLinkEncoder`: 1단계 레시피 임베딩을 고정하고 `Recipe —CONTRIBUTION— Ingredient` 연결의 0~1 기여도를 학습.\
-기존 연결의 기여도는 양방향 이웃 집계에서 가중치로 사용
+기존 연결의 기여도는 양방향 GRU 이웃 집계(`GRUSAGEConv`, 기본 2층)에서 이웃 벡터와 함께 GRU 입력으로 사용
 
 ```python
 from src.engine import GTETextEncoder
@@ -58,14 +58,15 @@ pip install -r [파일명]
 
 ```bash
 # 1단계 (이미 학습된 기본 데이터·체크포인트를 쓸 경우 생략 가능)
-python -m training.stage1 prepare --recipes data/recipes_raw_v3.csv --output tmp/stage1_raw_gte.pt
-python -m training.stage1 train --data tmp/stage1_raw_gte.pt --out tmp/stage1
+python -m training.stage1 prepare   # artifacts/stage1_embeddings.pt 재사용·갱신 (없으면 GTE 인코딩)
+python -m training.stage1 train --out tmp/stage1
 
-# 2단계, 평가, 추천 (1단계를 새로 학습했다면 --stage1-data / --stage1-checkpoint 지정)
+# 2단계, 평가, 추천 (1단계를 새로 학습했다면 --stage1-checkpoint 지정)
 python -m training.stage2 prepare
-python -m training.stage2 train --stage1-data tmp/stage1_raw_gte.pt --stage1-checkpoint tmp/stage1/model.pt
-python -m training.evaluate --stage1-data tmp/stage1_raw_gte.pt --stage1-checkpoint tmp/stage1/model.pt
-python -m src.main --stage1-data tmp/stage1_raw_gte.pt --stage1-checkpoint tmp/stage1/model.pt
+python -m training.stage2 train --stage1-checkpoint tmp/stage1/model.pt
+python -m training.evaluate --stage1-checkpoint tmp/stage1/model.pt
+python -m src.main --stage1-checkpoint tmp/stage1/model.pt
+python -m ui.server --stage1-checkpoint tmp/stage1/model.pt   # 웹 UI (ui/README.md)
 python -m unittest discover -s tests
 ```
 
@@ -77,14 +78,13 @@ python -m unittest discover -s tests
 
 | 상수                | 경로                                      | 비고                                                       |
 | ------------------- | ----------------------------------------- | ---------------------------------------------------------- |
-| `RECIPES_CSV`       | `data/v4/recipes_raw_v4.csv`              | 원본 레시피 (1단계 입력, 추천 화면의 이름·조리 단계)       |
+| `RECIPES_CSV`       | `data/v4/recipes_raw_v4.csv`              | 원본 레시피 (1단계 입력, 추천 화면의 이름·조리 단계), `stage1 select` 결과 |
 | `PAIRS_CSV`         | `data/v4/labeled_pairs_final_form.csv`    | 레시피 쌍 유사도 정답                                      |
 | `CONTRIBUTION_CSV`  | `data/v4/ingredients_contribution.csv`    | 레시피–재료 기여도 정답                                    |
 | `CATEGORY_CSV`      | `data/v4/category_2927_normalized.csv`    | 재료 카테고리                                              |
-| `STAGE1_EMBEDDINGS` | `data/v4/stage1_rebuild_raw_gte.pt`       | 1단계 데이터 (레시피 순서·train/val/test 분할 기준), 읽기 전용 |
-| `STAGE1_CHECKPOINT` | `checkpoints/stage1.pt`                   | 1단계 체크포인트, 읽기 전용                                |
-| `STAGE1_OUTPUT`     | `tmp/stage1_raw_gte.pt`                   | `stage1 prepare` 결과                                      |
-| `STAGE2_EMBEDDINGS` | `data/v4/stage2_embeddings.pt`            | `stage2 prepare` 결과                                      |
+| `STAGE1_EMBEDDINGS` | `artifacts/stage1_embeddings.pt`          | 1단계 데이터 (레시피 순서·GTE 임베딩·train/val/test 분할), `stage1 prepare`가 재사용 후 덮어씀 |
+| `STAGE1_CHECKPOINT` | `checkpoints/stage1.pt`                   | 1단계 체크포인트 (`stage1 train`은 `--out` 폴더의 `model.pt`로 따로 저장) |
+| `STAGE2_EMBEDDINGS` | `artifacts/stage2_embeddings.pt`          | `stage2 prepare` 결과                                      |
 | `STAGE2_CHECKPOINT` | `checkpoints/stage2.pt`                   | `stage2 train` 결과                                        |
 
 - `src/engine.py`는 경로 상수를 갖지 않음 → CSV를 읽는 함수·메서드는 경로를 인자로 받음 (`category_path`, `contribution_path` 등)
@@ -97,12 +97,12 @@ python -m unittest discover -s tests
 
 | 단계  | 파일                                | 내용                                                                                               |
 | ----- | ----------------------------------- | -------------------------------------------------------------------------------------------------- |
-| 1단계 | `data/recipes_raw_v3.csv`           | 1단계·기여도 CSV에 필요한 원문 레시피 (`id`, `name`, `steps`, `ingredients`), `stage1 select` 결과 |
-| 1단계 | `data/v4/labeled_pairs_final_form.csv` | 레시피 쌍 유사도 정답 (`a_id`, `b_id`, `similarity` 0~4점 등). `stage1 --pairs` 기본값 |
-| 1단계 | `data/stage1_rebuild_raw_gte.pt`    | 레시피 ID 순서(`recipe_ids`), GTE 임베딩(2914 × 768), train/val/test 쌍 분할(2235/478/478)         |
+| 1단계 | `data/v4/recipes_raw_v4.csv`        | 1단계·기여도 CSV에 필요한 원문 레시피 2915개 (`id`, `name`, `steps`, `ingredients`), `stage1 select` 결과 |
+| 1단계 | `data/v4/labeled_pairs_final_form.csv` | 레시피 쌍 유사도 정답 (`a_id`, `b_id`, `similarity` 0~4점 등). `stage1 prepare --pairs` 기본값 |
+| 1단계 | `artifacts/stage1_embeddings.pt`    | 레시피 ID 순서(`recipe_ids`), GTE 임베딩(2914 × 768), train/val/test 쌍 분할 (현재 파일 2235/478/478) |
 | 2단계·추천 | `data/v4/category_2927_normalized.csv` | 재료별 카테고리 (`ingredient_name`, `recipe_id`, `category_name`). 재료 특징 텍스트와 대체 재료 추천에 같은 `category_name` 사용 |
-| 2단계 | `data/ingredients_contribution.csv` | 레시피–재료 기여도 정답 (`ingredient`, `recipe_id`, `contribution` 0~1)                            |
-| 2단계 | `tmp/stage2_embeddings.pt`          | `stage2 prepare` 결과: 재료 이름 순서, 재료 GTE 임베딩, 기여도 train/test 분할                     |
+| 2단계 | `data/v4/ingredients_contribution.csv` | 레시피–재료 기여도 정답 (`ingredient`, `recipe_id`, `contribution` 0~1)                         |
+| 2단계 | `artifacts/stage2_embeddings.pt`    | `stage2 prepare` 결과: 재료 이름 순서, 재료 GTE 임베딩, 기여도 train/test 분할                     |
 
 2단계 그래프(`training.data.load_dataset`) 구성
 
@@ -127,7 +127,7 @@ python -m unittest discover -s tests
 
 ### 추론
 
-1. 1단계 체크포인트는 `load_recipe_model()`, 2단계 체크포인트는 `IngredientLinkEncoder`로 복원하고 `recipe_embeddings = recipe_model(data)` 계산
+1. 1단계 체크포인트는 `load_recipe_model()`, 2단계 체크포인트는 `load_ingredient_model()`로 복원하고 `recipe_embeddings = recipe_model(data)` 계산
 
 2. `IngredientLinkEncoder.edge_weights(data, recipe_embeddings, pairs)` 호출
     - `pairs`:
@@ -206,8 +206,8 @@ recipe_ids, similarities = ingredient_model.recommend_recipes(
 
 ## 1단계: 레시피 유사도 학습 (`training/stage1.py`)
 
-- Recipe 노드: 유사도 평가 쌍에 등장하는 레시피 2914개 (순서는 `data/stage1_rebuild_raw_gte.pt` 기준)
-- 라벨: 0~4점 평가를 0~1로 변환(`점수 / 4`), 분할은 점수별 비율을 유지한 train/val/test 70/15/15 (기준 pt에 저장된 분할 그대로 사용)
+- Recipe 노드: 유사도 평가 쌍에 등장하는 레시피 2914개 (순서는 `artifacts/stage1_embeddings.pt` 기준)
+- 라벨: 0~4점 평가를 0~1로 변환(`점수 / 4`), 분할은 점수별 비율을 유지한 train/val/test 70/15/15 (1단계 pt의 분할과 `PAIRS_CSV`의 쌍·점수가 같으면 그대로, 다르면 `prepare`가 새로 분할)
 - 입력 텍스트: 레시피 이름과 전체 조리 단계(`steps`) 원문으로 구성, 512토큰을 넘으면 창으로 나눠 인코딩 (11개 레시피가 2개 창)
 
 `steps`는 기존 문자열 목록과 구조화된 JSON 목록 모두 지원
@@ -218,20 +218,23 @@ recipe_ids, similarities = ingredient_model.recommend_recipes(
 
 ```bash
 # 명령어 예시
-python -m training.stage1 select --source ../RAW_recipes_normalized.csv --output data/recipes_raw_v3.csv
-python -m training.stage1 prepare --recipes data/recipes_raw_v3.csv --output tmp/stage1_raw_gte.pt
-python -m training.stage1 train --data tmp/stage1_raw_gte.pt --out tmp/stage1
+python -m training.stage1 select --source ../RAW_recipes_normalized.csv
+python -m training.stage1 prepare
+python -m training.stage1 train --out tmp/stage1
 ```
 
 - `select`: 전체 레시피 CSV에서 기준 pt의 레시피(순서 유지)와 기여도 CSV에만 있는 레시피를 골라 `id,name,steps,ingredients` CSV로 저장
-    - 옵션: `--source`(required), `--reference`, `--contributions`, `--output`
+    - 옵션: `--source`(required), `--reference`(기본 `artifacts/stage1_embeddings.pt`), `--contributions`, `--output`(기본 `data/v4/recipes_raw_v4.csv`)
 
-- `prepare`: GTE 모델을 처음 사용할 때 다운로드, 기준 pt의 레시피 순서대로 인코딩하고 기준 pt의 train/val/test 분할을 그대로 붙여 저장. 기준 벡터와의 코사인(min/mean)을 출력하며 1에 가까우면 정상
-    - 옵션: `--recipes`, `--reference`(기본 `data/stage1_rebuild_raw_gte.pt`), `--output`(기본 `tmp/stage1_raw_gte.pt`), `--batch-size`
+- `prepare`: 1단계 데이터 pt(`--embeddings`)를 만들거나 갱신해 같은 경로에 저장
+    - pt가 있으면 레시피 순서·GTE 임베딩을 재사용(인코딩 생략). `--pairs`의 쌍·점수가 pt의 분할과 같으면 분할 유지, 다르면 새로 분할 (현재 파일 기준 `PAIRS_CSV` 8085쌍 ≠ pt 분할 3191쌍 → 실행하면 새로 분할해 덮어씀)
+    - pt가 없으면 `--recipes`의 모든 레시피를 GTE로 인코딩(처음 사용할 때 모델 다운로드)하고 `--pairs`를 새로 분할
+    - `--pairs`에 pt에 없는 레시피가 있으면 오류 (pt를 옮기거나 지우고 실행하면 새로 인코딩)
+    - 옵션: `--recipes`, `--embeddings`(기본 `artifacts/stage1_embeddings.pt`), `--pairs`(기본 `data/v4/labeled_pairs_final_form.csv`), `--seed`(42), `--batch-size`(32)
 
 - `train`: `RecipePairGraphSAGE`를 학습해 `--out` 폴더(비어 있거나 없는 폴더)에 저장
     - `model.pt`: 검증 목표값이 가장 낮은 epoch의 체크포인트 (`load_recipe_model()` 형식)
-    - `metrics.json`: 설정과 val/test 지표 (RMSE, MAE, 정답 비율, 1점 이내 비율, 3점 이상 positive의 Precision/Recall/F1, 혼동 행렬 등). 순위 지표는 각 분할의 `ranking` 항목에 저장하고 test 값은 학습 후 출력
+    - `metrics.json`: 설정과 val/test 지표 (RMSE, MAE, 정답 비율, 1점 이내 비율, 3점 이상 positive의 Precision/Recall/F1, 균형 정확도, 혼동 행렬 등). 순위 지표는 포함하지 않음 → `training/ranking_metrics.py`로 따로 계산
     - `history.json`: epoch별 학습/검증 지표
     - `test_predictions.csv`: `a_id,b_id,actual_score,predicted_similarity,predicted_score`
     - 옵션: `--data`, `--out`(required), `--hidden`(64), `--dropout`(0.15), `--epochs`(100), `--folds`(5), `--patience`(10), `--lr`(0.003), `--weight-decay`(0.001), `--ordinal-weight`(0.2), `--temperature`(0.1), `--no-raw-cosine-feature`, `--seed`(42)
@@ -253,13 +256,14 @@ python -m training.stage1 train --data tmp/stage1_raw_gte.pt --out tmp/stage1
 
 - `similarity >= 1`인 **학습 쌍**만 `SIMILAR` 메시지 전달용 연결로 사용, 양방향 엣지의 가중치는 `similarity / 4`
 
-- 1단계 GraphSAGE 집계는 이웃 메시지의 가중합을 **이웃 가중치의 합**으로 나눈 가중 평균 (2단계 `WeightedSAGEConv`는 가중합을 이웃 수로 나눔)
+- 1단계 GraphSAGE 집계는 이웃 메시지의 가중합을 **이웃 가중치의 합**으로 나눈 가중 평균 (2단계는 평균 대신 GRU로 이웃을 집계하는 `GRUSAGEConv` 사용)
 
 - 0점 쌍도 낮은 유사도를 학습하는 정답으로 사용
 
 - 학습 중에는 5개 폴드를 번갈아 예측하며, 현재 예측하는 폴드의 연결은 그래프에서 제외. 검증·테스트 쌍은 연결로 사용하지 않음
 
-최종 모델 (`checkpoints/stage1_rebuild_raw_gte_h64.pt`): test RMSE 0.183, 정답 비율 56.1%, positive F1 0.930
+- 기본 체크포인트: `checkpoints/stage1.pt` (hidden 64, raw cosine 특징 사용, 체크포인트에 기록된 best epoch 84·검증 RMSE 0.175)
+- 이전 기준 모델(`stage1_rebuild_raw_gte_h64`, `results/stage1_rebuild_raw_gte_h64_metrics.json`): test RMSE 0.183, 정답 비율 56.1%, positive F1 0.930
 
 - 인코더(GTE·BGE 등), 입력 텍스트 형식, hidden 크기를 비교한 실험 기록은 `STAGE1_MATRIX.md`, `STAGE1_HIDDEN_SWEEP.md` 참고
 - 실험에 쓰인 이전 1단계 코드(`RecipeEncoder` 등)는 `training/stage1_backup.py`에 보관 (실험 스크립트·테스트용)
@@ -276,11 +280,11 @@ python -m training.stage2 train
 python -m training.evaluate
 ```
 
-- `prepare`: 카테고리·기여도 CSV에서 재료 노드를 만들고 GTE로 인코딩, 기여도 연결을 train/test로 나누어 `tmp/stage2_embeddings.pt`에 저장
+- `prepare`: 카테고리·기여도 CSV에서 재료 노드를 만들고 GTE로 인코딩, 기여도 연결을 train/test로 나누어 `artifacts/stage2_embeddings.pt`에 저장 (현재 재료 1263개, 기여도 연결 16656/2939)
     - 옵션: `--categories`, `--contributions`, `--output`, `--batch-size`, `--test-ratio`(기본 0.15), `--seed`
 
-- `train`: 1단계 체크포인트(`load_recipe_model()`)로 레시피 임베딩을 고정한 뒤 기여도를 학습해 `tmp/stage2.pt`에 저장. hidden 크기는 1단계 모델과 같게 맞춤. 매 epoch 학습 연결을 `--folds`개로 나누어 번갈아 예측하며, 예측하는 폴드의 연결은 입력 그래프에서 제외
-    - 옵션: `--stage1-data`, `--data`, `--stage1-checkpoint`, `--output`, `--epochs`, `--folds`(기본 5), `--lr`, `--seed`
+- `train`: 1단계 체크포인트(`load_recipe_model()`)로 레시피 임베딩을 고정한 뒤 기여도를 학습해 `checkpoints/stage2.pt`에 저장. hidden 크기는 1단계 모델과 같게 맞춤. 매 epoch 학습 연결을 `--folds`개로 나누어 번갈아 예측하며, 예측하는 폴드의 연결은 입력 그래프에서 제외. 연결을 모두 비운 그래프로도 같은 연결을 예측해 두 MSE 손실을 평균
+    - 옵션: `--stage1-data`, `--data`, `--stage1-checkpoint`, `--output`, `--epochs`(기본 100), `--folds`(기본 5), `--lr`(기본 0.001), `--num-layers`(기본 2), `--seed`
 
 - `training.evaluate`: 학습 분할 연결만 있는 그래프에서 테스트 분할 기여도를 예측해 MAE·RMSE를 출력하고, 테스트 쌍 일부(`--show`, 기본 20)를 원본 레시피 ID·재료 이름과 함께 출력
     - 옵션: `--stage1-data`, `--data`, `--stage1-checkpoint`, `--stage2-checkpoint`, `--show`
@@ -312,9 +316,11 @@ python -m src.main
 
 ## Colab
 
-`colab_pipeline.ipynb`: `src/`, `training/`의 코드를 한 노트북에 모은 버전. `data/` 폴더를 `/content`에 올리고 위에서부터 순서대로 실행 (1단계 prepare → train → evaluate → ranking-metrics, 2단계 prepare → train → evaluate, 대화형 추천)
+`colab_pipeline.ipynb`: `src/`, `training/`의 코드를 한 노트북에 모은 버전. `data/` 폴더를 `/content`에 올리고 위에서부터 순서대로 실행 (1단계 prepare → train → evaluate → ranking-metrics, 2단계 prepare → train → evaluate, 대화형 추천, 일괄 테스트, 결과 zip 다운로드)
 
+- 노트북 경로는 [1] 셀에 따로 있음 (`/content` 기준, CSV는 `data/` 바로 아래에 둠 → `data/v4/` 아님)
 - 노트북의 1단계 학습은 GPU 연산 순서 차이로 로컬 실행 결과와 조금 다를 수 있음 (결정론적 연산 설정 미적용)
+- 노트북의 `load_recipe_model()`은 1단계 데이터 해시 검사를 그대로 함 (로컬 `src/engine.py`는 꺼 둠)
 
 ---
 

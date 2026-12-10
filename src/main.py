@@ -62,7 +62,7 @@ class App:
     recipe_names: dict[str, str]
     recipe_steps: dict[str, list[str]]  # 원본 레시피 ID -> 조리 단계 목록
     contribution_path: Path
-    category_path: Path  # 카테고리 CSV (ingredient, category_name)
+    category_path: Path  # 카테고리 CSV (ingredient_name, recipe_id, category_name)
     top_k: int
 
     def recipe_label(self, raw_id: str) -> str:
